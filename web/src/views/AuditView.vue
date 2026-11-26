@@ -11,7 +11,7 @@ import { actionLabel, formatTime } from '../utils'
 const items = ref<AuditEntry[]>([])
 const total = ref(0)
 const page = ref(1)
-const pageSize = 50
+const pageSize = 200
 const actor = ref('')
 const action = ref('')
 const tenant = ref('')

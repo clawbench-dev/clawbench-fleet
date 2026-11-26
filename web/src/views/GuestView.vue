@@ -15,7 +15,7 @@ const error = ref('')
 const q = ref('')
 const status = ref('')
 const pageNo = ref(1)
-const pageSize = 20
+const pageSize = 200
 
 const reportTarget = ref<Row | null>(null)
 const reportMessage = ref('')

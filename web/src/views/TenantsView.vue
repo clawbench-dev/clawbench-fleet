@@ -27,7 +27,7 @@ import type { AdoptCandidate, Job, Page, Tenant } from '../types'
 const items = ref<Tenant[]>([])
 const total = ref(0)
 const page = ref(1)
-const pageSize = 20
+const pageSize = 200
 const q = ref('')
 const status = ref('')
 const loading = ref(false)
