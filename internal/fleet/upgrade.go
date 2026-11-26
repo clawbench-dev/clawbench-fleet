@@ -293,7 +293,6 @@ func (s *Service) ApplyUpgrade(ctx context.Context, version string, ac AuditCont
 
 func (s *Service) runUpgrade(jobID int64, version, oldVersion string, tenants []domain.Tenant, itemIDs []int64, ac AuditContext, auditAction string) {
 	_ = s.Store.MarkJobRunning(jobID)
-	results := make([]error, len(tenants))
 	var mu sync.Mutex
 	done, failed := 0, 0
 
@@ -308,7 +307,6 @@ func (s *Service) runUpgrade(jobID int64, version, oldVersion string, tenants []
 				_ = s.Store.UpdateJobItem(itemIDs[i], domain.JobRunning, "")
 				err := s.restartForVersion(context.Background(), t, version)
 				mu.Lock()
-				results[i] = err
 				done++
 				if err != nil {
 					failed++
@@ -330,9 +328,13 @@ func (s *Service) runUpgrade(jobID int64, version, oldVersion string, tenants []
 	if failed > 0 {
 		if oldVersion != "" {
 			_ = s.SetCurrentVersion(oldVersion)
-		}
-		for i, t := range tenants {
-			if results[i] == nil {
+			// Roll back every tenant, not only the ones whose health check
+			// passed. A tenant that was restarted but did not answer within
+			// the timeout is already running the new binary, and the health
+			// loop will soon report it as such. Skipping it here leaves the
+			// fleet on the new version while the version marker says old, so
+			// the upgrade page keeps showing the old version.
+			for _, t := range tenants {
 				_ = s.restartForVersion(context.Background(), t, oldVersion)
 			}
 		}
