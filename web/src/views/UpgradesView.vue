@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { AlertTriangle, ArrowUpCircle, Download, Play, RotateCcw, UploadCloud } from 'lucide-vue-next'
+import { AlertTriangle, ArrowUpCircle, Download, LoaderCircle, Play, RotateCcw, UploadCloud } from 'lucide-vue-next'
 import { api, errorMessage } from '../api'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import EmptyState from '../components/EmptyState.vue'
@@ -13,11 +13,16 @@ const versions = ref<Version[]>([])
 const current = ref<Version | null>(null)
 const jobs = ref<Job[]>([])
 const running = ref<Tenant[]>([])
-const loading = ref(false)
+// 首屏一进来就在读版本列表，初值 true 才不会先闪一下「还没有上传任何版本」。
+const loading = ref(true)
 const uploading = ref(false)
 const file = ref<File | null>(null)
 const pilotTenant = ref(0)
 const activeJob = ref<Job | null>(null)
+// 试点和回滚都要切软链 + 重启 + 健康检查，一次要几十秒，期间按钮上必须有反馈。
+const pilotingId = ref(0)
+const applyingVersion = ref('')
+const rollbackBusy = ref(false)
 const pendingApply = ref<Version | null>(null)
 const confirmRollback = ref(false)
 const npmPackage = ref('')
@@ -243,6 +248,7 @@ async function pilot(version: Version) {
     toast('请先选择一个运行中的试点租户', 'error')
     return
   }
+  pilotingId.value = version.id
   try {
     await api.post(`/upgrades/${encodeURIComponent(version.version)}/pilot`, { tenant_id: pilotTenant.value })
     toast(`试点成功：${version.version}`, 'success')
@@ -250,32 +256,40 @@ async function pilot(version: Version) {
   } catch (e) {
     toast(errorMessage(e, '试点失败，已自动回滚'), 'error')
     load()
+  } finally {
+    pilotingId.value = 0
   }
 }
 
 async function doApply() {
   if (!pendingApply.value) return
   const version = pendingApply.value
-  pendingApply.value = null
+  applyingVersion.value = version.version
   try {
     const res = await api.post<{ job: Job }>(`/upgrades/${encodeURIComponent(version.version)}/apply`)
+    pendingApply.value = null
     activeJob.value = res.job
     toast('批量升级已开始', 'success')
     pollJob(res.job.id)
   } catch (e) {
     toast(errorMessage(e, '批量升级失败'), 'error')
+  } finally {
+    applyingVersion.value = ''
   }
 }
 
 async function doRollback() {
-  confirmRollback.value = false
+  rollbackBusy.value = true
   try {
     const res = await api.post<{ job: Job }>('/upgrades/rollback')
+    confirmRollback.value = false
     activeJob.value = res.job
     toast('回滚已开始', 'success')
     pollJob(res.job.id)
   } catch (e) {
     toast(errorMessage(e, '回滚失败'), 'error')
+  } finally {
+    rollbackBusy.value = false
   }
 }
 
@@ -336,11 +350,15 @@ function statusText(v: Version): string {
           </div>
           <div class="small mono muted-2" style="margin-top: 2px">SHA-256 {{ shortSha(current.sha256) }}</div>
         </div>
-        <div v-else-if="loading" class="empty" style="padding: 18px">正在读取版本信息…</div>
+        <div v-else-if="loading" class="row muted small" style="padding: 18px 0; gap: 8px">
+          <LoaderCircle :size="15" class="spin" />
+          <span>正在读取版本信息…</span>
+        </div>
         <div v-else class="empty" style="padding: 18px">还没有当前版本，先从 npm 安装或上传一个 Clawbench 二进制。</div>
         <div class="form-actions" style="justify-content: flex-start">
-          <button class="btn" type="button" :disabled="!current" @click="confirmRollback = true">
-            <RotateCcw :size="15" /> 回滚到上一版
+          <button class="btn" type="button" :disabled="!current || rollbackBusy" @click="confirmRollback = true">
+            <LoaderCircle v-if="rollbackBusy" :size="15" class="spin" />
+            <RotateCcw v-else :size="15" /> {{ rollbackBusy ? '正在回滚…' : '回滚到上一版' }}
           </button>
         </div>
       </div>
@@ -382,6 +400,7 @@ function statusText(v: Version): string {
             :disabled="!npmChoice || installing || npmLoading"
             @click="installNpm"
           >
+            <LoaderCircle v-if="installing" :size="14" class="spin" />
             {{ installing ? '下载并校验中…' : npmLoading ? '查询中…' : '安装到本机' }}
           </button>
         </div>
@@ -402,7 +421,10 @@ function statusText(v: Version): string {
         </div>
       </div>
 
-      <div v-if="versions.length" class="table-wrap">
+      <div v-if="loading && !versions.length" style="padding: 4px 0">
+        <LoadingState text="正在读取已安装版本…" />
+      </div>
+      <div v-else-if="versions.length" class="table-wrap">
         <table class="table">
           <thead><tr><th>版本</th><th>状态</th><th>大小</th><th>安装时间</th><th>SHA-256</th><th style="text-align: right">操作</th></tr></thead>
           <tbody>
@@ -413,7 +435,11 @@ function statusText(v: Version): string {
               <td class="small">{{ formatTime(v.uploaded_at) }}</td>
               <td class="small mono muted-2">{{ shortSha(v.sha256) }}</td>
               <td>
-                <div class="actions">
+                <div v-if="pilotingId === v.id || applyingVersion === v.version" class="row small" style="gap: 6px; color: var(--accent); justify-content: flex-end">
+                  <LoaderCircle :size="14" class="spin" />
+                  {{ pilotingId === v.id ? '试点中，要等健康检查…' : '正在创建升级任务…' }}
+                </div>
+                <div v-else class="actions">
                   <button class="btn btn-sm" type="button" :disabled="!running.length" @click="pilot(v)">
                     <Play :size="13" /> 试点
                   </button>
@@ -430,9 +456,6 @@ function statusText(v: Version): string {
             </tr>
           </tbody>
         </table>
-      </div>
-      <div v-else-if="loading">
-        <LoadingState text="正在读取已安装版本…" />
       </div>
       <EmptyState v-else title="还没有上传任何版本" hint="从上面「从 npm 安装」或下面的「离线安装」来装第一个版本。" />
     </div>
@@ -453,8 +476,10 @@ function statusText(v: Version): string {
       </label>
       <div class="form-actions" style="justify-content: flex-start">
         <button class="btn" type="button" :disabled="!file || uploading" @click="upload">
+          <LoaderCircle v-if="uploading" :size="14" class="spin" />
           {{ uploading ? '上传并校验中…' : '上传版本' }}
         </button>
+        <span v-if="uploading" class="small muted-2">大文件上传要几十秒，别关页面。</span>
       </div>
     </div>
 
@@ -485,6 +510,7 @@ function statusText(v: Version): string {
         <span>{{ selfWarning }}</span>
       </div>
       <div v-if="selfWaiting" class="row small" style="color: var(--accent); align-items: center">
+        <LoaderCircle :size="15" class="spin" />
         <span>新版本已写入，正在等待平台重启…页面会在平台回来后自动刷新。</span>
       </div>
       <template v-else>
@@ -501,6 +527,7 @@ function statusText(v: Version): string {
             :disabled="!selfFile || selfUploading || !selfInfo?.supported || !selfInfo?.adopted"
             @click="confirmSelf = true"
           >
+            <LoaderCircle v-if="selfUploading" :size="14" class="spin" />
             {{ selfUploading ? '上传并校验中…' : '上传并重启平台' }}
           </button>
         </div>
@@ -524,6 +551,7 @@ function statusText(v: Version): string {
             :disabled="adopting || !selfInfo?.supported"
             @click="confirmAdopt = true"
           >
+            <LoaderCircle v-if="adopting" :size="14" class="spin" />
             {{ adopting ? '正在托管中…' : '交给系统托管并重启' }}
           </button>
         </div>
@@ -574,6 +602,8 @@ function statusText(v: Version): string {
       title="批量升级"
       :message="`把所有运行中的实例升级到 ${pendingApply?.version || ''}。\n\n每个实例会重启一次，员工会短暂断线。任何一个失败都会立即停止并回滚已升级的实例。`"
       confirm-text="开始批量升级"
+      :busy="!!applyingVersion"
+      busy-text="正在创建任务…"
       danger
       @cancel="pendingApply = null"
       @confirm="doApply"
@@ -584,6 +614,8 @@ function statusText(v: Version): string {
       title="升级平台自身"
       message="会用上传的文件替换正在运行的管理后台程序，然后重启 clawbench-fleet 服务。\n\n期间后台页面会断开几十秒，员工实例完全不受影响。旧程序会备份在同目录的 .bak 文件里，出问题可以手工换回去。"
       confirm-text="确认替换并重启"
+      :busy="selfUploading"
+      busy-text="正在上传…"
       danger
       @cancel="confirmSelf = false"
       @confirm="uploadSelf"
@@ -594,6 +626,8 @@ function statusText(v: Version): string {
       title="交给系统托管"
       message="会写一份 clawbench-fleet.service 服务定义（程序路径取当前正在运行的这个程序，配置文件沿用启动时的 --config），设成开机自启，然后停掉手工启动的进程并由系统重新启动平台。\n\n期间后台页面会断开几十秒，员工实例完全不受影响。只停掉占用本平台端口的那个进程，不会碰其他程序。"
       confirm-text="确认托管并重启"
+      :busy="adopting"
+      busy-text="正在托管并重启…"
       danger
       @cancel="confirmAdopt = false"
       @confirm="adoptSelf"
@@ -604,6 +638,8 @@ function statusText(v: Version): string {
       title="回滚版本"
       message="把所有运行中的实例切回上一版并重启。回滚本身也会逐个做健康检查，失败会停止并报告。"
       confirm-text="确认回滚"
+      :busy="rollbackBusy"
+      busy-text="正在创建回滚任务…"
       danger
       @cancel="confirmRollback = false"
       @confirm="doRollback"
@@ -612,6 +648,16 @@ function statusText(v: Version): string {
 </template>
 
 <style scoped>
+.spin {
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .upload-box {
   display: flex;
   flex-direction: column;

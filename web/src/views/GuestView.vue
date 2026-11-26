@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
-import { AlertTriangle, ChevronLeft, ChevronRight, Megaphone, RefreshCw, Search, Server } from 'lucide-vue-next'
+import { AlertTriangle, ChevronLeft, ChevronRight, LoaderCircle, Megaphone, RefreshCw, Search, Server } from 'lucide-vue-next'
 import { api, errorMessage } from '../api'
 import LoadingState from '../components/LoadingState.vue'
 import Modal from '../components/Modal.vue'
@@ -11,6 +11,7 @@ import type { GuestPage } from '../types'
 
 const page = ref<GuestPage | null>(null)
 const loading = ref(true)
+const refreshing = ref(false)
 const error = ref('')
 const q = ref('')
 const status = ref('')
@@ -31,6 +32,7 @@ const defaultHelp = `1. 在上面找到自己的名字，点链接就能进自�
 
 async function load(silent = false) {
   if (!silent) loading.value = true
+  else refreshing.value = true
   try {
     const params = new URLSearchParams({ page: String(pageNo.value), page_size: String(pageSize) })
     if (q.value.trim()) params.set('q', q.value.trim())
@@ -41,6 +43,7 @@ async function load(silent = false) {
     if (!silent) error.value = errorMessage(e, '加载失败')
   } finally {
     if (!silent) loading.value = false
+    else refreshing.value = false
   }
 }
 
@@ -98,8 +101,8 @@ async function submitReport() {
         </div>
       </div>
       <button class="btn btn-ghost" type="button" :disabled="loading" @click="load()">
-        <RefreshCw :size="15" />
-        刷新
+        <RefreshCw :size="15" :class="{ spin: loading }" />
+        {{ loading ? '刷新中…' : '刷新' }}
       </button>
     </header>
 
@@ -139,6 +142,8 @@ async function submitReport() {
           <div class="small muted-2">共 {{ total }} 个</div>
         </div>
       </div>
+
+      <div v-if="refreshing && items.length" class="refreshing-bar" style="margin-top: 12px"><span /></div>
 
       <TenantTable
         v-if="items.length"
@@ -198,9 +203,22 @@ async function submitReport() {
       <template #footer>
         <button class="btn" type="button" @click="reportTarget = null">取消</button>
         <button class="btn btn-primary" type="button" :disabled="submitting" @click="submitReport">
+          <LoaderCircle v-if="submitting" :size="14" class="spin" />
           {{ submitting ? '提交中…' : '提交' }}
         </button>
       </template>
     </Modal>
   </div>
 </template>
+
+<style scoped>
+.spin {
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+</style>

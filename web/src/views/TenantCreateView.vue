@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { AlertTriangle, ArrowRight, CheckCircle2, Loader2, Plus } from 'lucide-vue-next'
+import { AlertTriangle, ArrowRight, CheckCircle2, Loader2, LoaderCircle, Plus } from 'lucide-vue-next'
 import { api, errorMessage } from '../api'
 import CopyField from '../components/CopyField.vue'
 import Modal from '../components/Modal.vue'
@@ -152,8 +152,9 @@ function createAnother() {
       <div class="form-actions">
         <router-link class="btn" to="/tenants">取消</router-link>
         <button class="btn btn-primary" type="button" :disabled="submitting || !form.username.trim()" @click="submit">
-          <Plus :size="15" />
-          {{ submitting ? '正在创建…' : '创建租户' }}
+          <LoaderCircle v-if="submitting" :size="15" class="spin" />
+          <Plus v-else :size="15" />
+          {{ submitting ? '正在创建，要等实例起来…' : '创建租户' }}
         </button>
       </div>
     </div>
@@ -168,7 +169,7 @@ function createAnother() {
     <Modal v-if="created" :title="created.pending ? '已提交，正在后台创建' : '租户创建成功'" wide @close="goDetail">
       <div class="row" style="gap: 8px; margin-bottom: 14px">
         <CheckCircle2 v-if="!created.pending" :size="18" color="var(--green)" />
-        <Loader2 v-else :size="18" color="var(--amber)" />
+        <Loader2 v-else :size="18" color="var(--amber)" class="spin" />
         <strong>{{ created.tenant.username }}</strong>
         <span class="small muted">{{ created.pending ? '实例启动中，稍后刷新列表看结果' : '已创建' }}</span>
       </div>
@@ -211,3 +212,15 @@ function createAnother() {
     </Modal>
   </div>
 </template>
+
+<style scoped>
+.spin {
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+</style>

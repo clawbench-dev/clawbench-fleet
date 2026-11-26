@@ -7,6 +7,7 @@ import {
   Clock,
   Cpu,
   HardDrive,
+  LoaderCircle,
   Server,
   Users,
 } from 'lucide-vue-next'
@@ -22,32 +23,41 @@ import { actionLabel, formatBytes, formatPercent, formatTime } from '../utils'
 const data = ref<Overview | null>(null)
 const error = ref('')
 const loading = ref(true)
+// refreshing：5 秒一次的后台刷新，数据自己会变，给条细进度条让人知道刚刷过。
+const refreshing = ref(false)
+const resolvingId = ref(0)
 let timer = 0
 
-async function load() {
+async function load(silent = false) {
+  if (silent) refreshing.value = true
   try {
     data.value = await api.get<Overview>('/overview')
     error.value = ''
   } catch (e) {
-    error.value = errorMessage(e, '加载失败')
+    if (!silent) error.value = errorMessage(e, '加载失败')
   } finally {
     loading.value = false
+    refreshing.value = false
   }
 }
 
 onMounted(() => {
   load()
-  timer = window.setInterval(load, 5000)
+  timer = window.setInterval(() => load(true), 5000)
 })
 onBeforeUnmount(() => window.clearInterval(timer))
 
 async function resolveReport(id: number) {
+  if (resolvingId.value) return
+  resolvingId.value = id
   try {
     await api.post(`/reports/${id}/resolve`)
     toast('已标记为处理完', 'success')
-    load()
+    load(true)
   } catch (e) {
     toast(errorMessage(e, '操作失败'), 'error')
+  } finally {
+    resolvingId.value = 0
   }
 }
 
@@ -77,6 +87,8 @@ const diskPercent = computed(() => {
     <div v-if="loading" class="card">
       <LoadingState text="正在读取机器和实例状态…" />
     </div>
+
+    <div v-else-if="refreshing" class="refreshing-bar" style="margin-bottom: 12px"><span /></div>
 
     <template v-else-if="data">
     <div class="grid grid-4">
@@ -188,7 +200,10 @@ const diskPercent = computed(() => {
               <td class="small muted-2">{{ formatTime(r.created_at) }}</td>
               <td class="small mono muted-2">{{ r.ip }}</td>
               <td class="actions">
-                <button class="btn btn-sm" type="button" @click="resolveReport(r.id)">已处理</button>
+                <button class="btn btn-sm" type="button" :disabled="resolvingId === r.id" @click="resolveReport(r.id)">
+                  <LoaderCircle v-if="resolvingId === r.id" :size="13" class="spin" />
+                  {{ resolvingId === r.id ? '处理中…' : '已处理' }}
+                </button>
               </td>
             </tr>
           </tbody>
@@ -285,3 +300,15 @@ const diskPercent = computed(() => {
     </template>
   </div>
 </template>
+
+<style scoped>
+.spin {
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+</style>

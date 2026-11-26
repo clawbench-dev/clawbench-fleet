@@ -763,6 +763,35 @@ p {
   opacity: 0.7;
 }
 
+/* 静默轮询时表格上的细进度条：数据自己会变，让人知道「刚才刷过」。 */
+.refreshing-bar {
+  position: relative;
+  height: 2px;
+  overflow: hidden;
+  border-radius: 999px;
+  background: transparent;
+}
+
+.refreshing-bar > span {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  width: 40%;
+  border-radius: inherit;
+  background: linear-gradient(90deg, transparent, var(--accent), transparent);
+  animation: refreshing-slide 1.1s ease-in-out infinite;
+}
+
+@keyframes refreshing-slide {
+  from {
+    left: -40%;
+  }
+  to {
+    left: 100%;
+  }
+}
+
+
 /* 详情页加载时的骨架：先按真实布局占好位，数据回来直接换掉，
    避免页面从「一行加载中」突然跳成一大片内容。 */
 .skeleton {

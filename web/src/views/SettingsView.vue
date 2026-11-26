@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { AlertTriangle, KeyRound, Save, Server, ShieldCheck } from 'lucide-vue-next'
+import { AlertTriangle, KeyRound, LoaderCircle, Save, Server, ShieldCheck } from 'lucide-vue-next'
 import { api, errorMessage } from '../api'
 import EmptyState from '../components/EmptyState.vue'
 import LoadingState from '../components/LoadingState.vue'
@@ -123,6 +123,7 @@ async function save() {
   }
   toast('设置已保存（尚未下发到实例）', 'success')
 }
+
 
 function addConfigEntry() {
   tenantConfig.value.push({ key: '', value: '' })
@@ -327,7 +328,7 @@ async function changePassword() {
 
 <template>
   <div v-if="loading && !settings">
-    <LoadingState text="正在读取平台设置…" />
+    <LoadingState text="正在读取平台设置（含服务器 SSH 状态和证书）…" />
   </div>
 
   <div v-else-if="!settings" class="card" style="max-width: 1040px; border-color: rgba(255,107,107,.4)">
@@ -367,6 +368,7 @@ async function changePassword() {
             :disabled="saving"
             @click="openApply"
           >
+            <LoaderCircle v-if="applyRunning" :size="14" class="spin" />
             {{ applyRunning ? `应用中 ${applyJob?.done}/${applyJob?.total}` : '应用到所有实例' }}
           </button>
         </div>
@@ -532,7 +534,8 @@ async function changePassword() {
             给所有实例启用 HTTPS
           </label>
           <button class="btn btn-sm" type="button" :disabled="certSaving" @click="regenerateCert">
-            重新生成证书
+            <LoaderCircle v-if="certSaving" :size="14" class="spin" />
+            {{ certSaving ? '正在生成…' : '重新生成证书' }}
           </button>
         </div>
       </div>
@@ -574,6 +577,7 @@ async function changePassword() {
         <div class="row">
           <button class="btn btn-sm" type="button" @click="addConfigEntry">添加一项</button>
           <button class="btn btn-sm btn-primary" type="button" :disabled="cfgRunning" @click="openCfgApply">
+            <LoaderCircle v-if="cfgRunning" :size="14" class="spin" />
             {{ cfgRunning ? `下发中 ${cfgJob?.done}/${cfgJob?.total}` : '下发到所有实例' }}
           </button>
         </div>
@@ -646,9 +650,13 @@ async function changePassword() {
 
     <div class="form-actions" style="justify-content: flex-start">
       <button class="btn btn-primary" type="button" :disabled="saving" @click="save">
-        <Save :size="15" /> {{ saving ? '保存中…' : '保存设置' }}
+        <LoaderCircle v-if="saving" :size="15" class="spin" />
+        <Save v-else :size="15" /> {{ saving ? '保存中…' : '保存设置' }}
       </button>
-      <button class="btn" type="button" @click="load">重新加载</button>
+      <button class="btn" type="button" :disabled="loading" @click="load">
+        <LoaderCircle v-if="loading" :size="14" class="spin" />
+        {{ loading ? '重新加载中…' : '重新加载' }}
+      </button>
     </div>
 
     <div class="grid grid-2" style="margin-top: 16px">
@@ -663,6 +671,7 @@ async function changePassword() {
         </div>
         <div class="form-actions" style="justify-content: flex-start">
           <button class="btn" type="button" :disabled="pwdSaving" @click="changePassword">
+            <LoaderCircle v-if="pwdSaving" :size="14" class="spin" />
             {{ pwdSaving ? '修改中…' : '修改密码' }}
           </button>
         </div>
@@ -743,7 +752,8 @@ async function changePassword() {
         <template v-if="!applyJob">
           <button class="btn" type="button" @click="closeApply">取消</button>
           <button class="btn btn-primary" type="button" :disabled="applyStarting" @click="startApply">
-            {{ applyStarting ? '提交中…' : '确认应用' }}
+            <LoaderCircle v-if="applyStarting" :size="14" class="spin" />
+            {{ applyStarting ? '保存并提交中…' : '确认应用' }}
           </button>
         </template>
         <template v-else>
@@ -819,6 +829,7 @@ async function changePassword() {
         <template v-if="!cfgJob">
           <button class="btn" type="button" @click="closeCfgApply">取消</button>
           <button class="btn btn-primary" type="button" :disabled="cfgStarting" @click="startCfgApply">
+            <LoaderCircle v-if="cfgStarting" :size="14" class="spin" />
             {{ cfgStarting ? '提交中…' : '确认下发' }}
           </button>
         </template>
@@ -830,3 +841,15 @@ async function changePassword() {
     </Modal>
   </div>
 </template>
+
+<style scoped>
+.spin {
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+</style>

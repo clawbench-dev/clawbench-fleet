@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { ChevronLeft, ChevronRight, RefreshCw, Search } from 'lucide-vue-next'
+import { ChevronLeft, ChevronRight, LoaderCircle, RefreshCw, Search } from 'lucide-vue-next'
 import { api, errorMessage } from '../api'
 import EmptyState from '../components/EmptyState.vue'
 import LoadingState from '../components/LoadingState.vue'
@@ -17,7 +17,8 @@ const action = ref('')
 const tenant = ref('')
 const from = ref('')
 const to = ref('')
-const loading = ref(false)
+// 首屏就在查日志，初值 true，否则会先闪一下「没有匹配的记录」。
+const loading = ref(true)
 
 async function load() {
   loading.value = true
@@ -88,14 +89,19 @@ function go(delta: number) {
           <input v-model="to" class="input" type="date" />
         </div>
         <div class="btn-row" style="padding-bottom: 1px">
-          <button class="btn btn-primary" type="button" @click="applyFilters"><Search :size="15" /> 查询</button>
-          <button class="btn" type="button" @click="reset">重置</button>
-          <button class="btn btn-ghost btn-icon" type="button" title="刷新" @click="load">
-            <RefreshCw :size="15" />
+          <button class="btn btn-primary" type="button" :disabled="loading" @click="applyFilters">
+            <LoaderCircle v-if="loading" :size="15" class="spin" />
+            <Search v-else :size="15" /> {{ loading ? '查询中…' : '查询' }}
+          </button>
+          <button class="btn" type="button" :disabled="loading" @click="reset">重置</button>
+          <button class="btn btn-ghost btn-icon" type="button" title="刷新" :disabled="loading" @click="load">
+            <RefreshCw :size="15" :class="{ spin: loading }" />
           </button>
         </div>
       </div>
     </div>
+
+    <div v-if="loading && items.length" class="refreshing-bar" style="margin-top: 12px"><span /></div>
 
     <div v-if="items.length" class="table-wrap" style="margin-top: 12px">
       <table class="table">
@@ -126,7 +132,7 @@ function go(delta: number) {
     </div>
 
     <div v-else-if="loading" style="margin-top: 12px">
-      <LoadingState />
+      <LoadingState text="正在查询操作记录…" />
     </div>
 
     <div v-else style="margin-top: 12px">
@@ -142,3 +148,15 @@ function go(delta: number) {
     </div>
   </div>
 </template>
+
+<style scoped>
+.spin {
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+</style>

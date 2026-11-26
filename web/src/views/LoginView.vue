@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { Server } from 'lucide-vue-next'
+import { LoaderCircle, Server } from 'lucide-vue-next'
 import { api, errorMessage } from '../api'
 import { login } from '../stores/auth'
 
@@ -58,6 +58,7 @@ async function submit() {
       <div v-if="error" class="form-error" style="margin-top: 10px">{{ error }}</div>
 
       <button class="btn btn-primary" type="submit" :disabled="loading">
+        <LoaderCircle v-if="loading" :size="15" class="spin" />
         {{ loading ? '登录中…' : '登录' }}
       </button>
 
@@ -67,3 +68,15 @@ async function submit() {
     </form>
   </div>
 </template>
+
+<style scoped>
+.spin {
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+</style>

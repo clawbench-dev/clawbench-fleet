@@ -6,6 +6,7 @@ import {
   Download,
   Gauge,
   KeyRound,
+  LoaderCircle,
   Play,
   Plus,
   RefreshCw,
@@ -31,6 +32,12 @@ const pageSize = 200
 const q = ref('')
 const status = ref('')
 const loading = ref(false)
+// refreshing：后台静默刷新（每 5 秒一次），不遮挡已有内容，只在表格上方显示一条细进度条。
+const refreshing = ref(false)
+// rowBusy / bulkBusy：启停一个实例要等健康检查，批量操作要等任务创建，
+// 几秒内按钮没有任何反馈时用户会重复点，所以都记下来在对应位置显示。
+const rowBusy = ref<Record<number, string>>({})
+const bulkBusy = ref('')
 const selected = ref<number[]>([])
 
 const scanOpen = ref(false)
@@ -48,6 +55,7 @@ let adoptTimer = 0
 
 async function load(silent = false) {
   if (!silent) loading.value = true
+  else refreshing.value = true
   try {
     const params = new URLSearchParams({ page: String(page.value), page_size: String(pageSize) })
     if (q.value.trim()) params.set('q', q.value.trim())
@@ -60,6 +68,7 @@ async function load(silent = false) {
     if (!silent) toast(errorMessage(e, '加载失败'), 'error')
   } finally {
     if (!silent) loading.value = false
+    else refreshing.value = false
   }
 }
 
@@ -101,6 +110,8 @@ function toggle(id: number) {
 
 async function act(t: Tenant, action: 'start' | 'stop' | 'restart') {
   const labels = { start: '启动', stop: '停止', restart: '重启' }
+  if (rowBusy.value[t.id]) return
+  rowBusy.value = { ...rowBusy.value, [t.id]: action }
   try {
     await api.post(`/tenants/${t.id}/${action}`)
     toast(`${t.username} ${labels[action]}成功`, 'success')
@@ -108,11 +119,16 @@ async function act(t: Tenant, action: 'start' | 'stop' | 'restart') {
   } catch (e) {
     toast(errorMessage(e, `${labels[action]}失败`), 'error')
     load(true)
+  } finally {
+    const next = { ...rowBusy.value }
+    delete next[t.id]
+    rowBusy.value = next
   }
 }
 
 async function bulk(action: 'start' | 'stop' | 'restart') {
-  if (!selected.value.length) return
+  if (!selected.value.length || bulkBusy.value) return
+  bulkBusy.value = action
   try {
     const res = await api.post<{ job: Job }>('/tenants/bulk', { action, ids: selected.value })
     toast(`批量任务已开始（${selected.value.length} 个）`, 'success')
@@ -121,6 +137,8 @@ async function bulk(action: 'start' | 'stop' | 'restart') {
     load(true)
   } catch (e) {
     toast(errorMessage(e, '批量操作失败'), 'error')
+  } finally {
+    bulkBusy.value = ''
   }
 }
 
@@ -357,6 +375,14 @@ function jobItemBadge(status: string) {
   return 'badge-neutral'
 }
 
+function bulkLabel(action: string) {
+  return { start: '启动', stop: '停止', restart: '重启' }[action] || action
+}
+
+function rowBusyLabel(action: string) {
+  return { start: '启动中…', stop: '停止中…', restart: '重启中…' }[action] || '处理中…'
+}
+
 function scanStatus(c: AdoptCandidate) {
   if (c.already_managed) return '已纳管'
   if (c.health_ok) return '运行中'
@@ -386,7 +412,7 @@ function scanStatus(c: AdoptCandidate) {
         <div class="btn-row">
           <button class="btn" type="button" :disabled="loading" @click="load()">
             <RefreshCw :size="15" :class="{ spin: loading }" />
-            刷新
+            {{ loading ? '刷新中…' : '刷新' }}
           </button>
           <button class="btn" type="button" @click="openScan">
             <ScanSearch :size="15" />
@@ -402,13 +428,17 @@ function scanStatus(c: AdoptCandidate) {
       <div class="row-between" style="flex-wrap: wrap">
         <div class="row">
           <span class="badge badge-neutral">已选 {{ selected.length }} 个</span>
-          <button class="btn btn-sm" type="button" @click="bulk('start')"><Play :size="13" /> 启动</button>
-          <button class="btn btn-sm" type="button" @click="bulk('stop')"><Square :size="13" /> 停止</button>
-          <button class="btn btn-sm" type="button" @click="bulk('restart')"><RotateCw :size="13" /> 重启</button>
-          <button class="btn btn-sm" type="button" @click="openQuota"><Gauge :size="13" /> 改配额</button>
-          <button class="btn btn-sm" type="button" @click="openReset"><KeyRound :size="13" /> 重置密码</button>
+          <button class="btn btn-sm" type="button" :disabled="!!bulkBusy" @click="bulk('start')"><Play :size="13" /> 启动</button>
+          <button class="btn btn-sm" type="button" :disabled="!!bulkBusy" @click="bulk('stop')"><Square :size="13" /> 停止</button>
+          <button class="btn btn-sm" type="button" :disabled="!!bulkBusy" @click="bulk('restart')"><RotateCw :size="13" /> 重启</button>
+          <button class="btn btn-sm" type="button" :disabled="!!bulkBusy" @click="openQuota"><Gauge :size="13" /> 改配额</button>
+          <button class="btn btn-sm" type="button" :disabled="!!bulkBusy" @click="openReset"><KeyRound :size="13" /> 重置密码</button>
         </div>
-        <button class="btn btn-ghost btn-sm" type="button" @click="selected = []">取消选择</button>
+        <button class="btn btn-ghost btn-sm" type="button" :disabled="!!bulkBusy" @click="selected = []">取消选择</button>
+      </div>
+      <div v-if="bulkBusy" class="row small" style="margin-top: 10px; color: var(--accent)">
+        <LoaderCircle :size="14" class="spin" />
+        <span>正在为 {{ selected.length }} 个实例提交「{{ bulkLabel(bulkBusy) }}」，马上就会显示任务进度…</span>
       </div>
     </div>
 
@@ -472,6 +502,8 @@ function scanStatus(c: AdoptCandidate) {
       </template>
     </Modal>
 
+    <div v-if="refreshing" class="refreshing-bar" style="margin-top: 12px"><span /></div>
+
     <TenantTable
       v-if="items.length || !loading"
       :items="items"
@@ -482,27 +514,33 @@ function scanStatus(c: AdoptCandidate) {
       @toggle-all="toggleAll"
     >
       <template #actions="{ row: t }">
-        <button
-          v-if="t.status === 'running'"
-          class="btn btn-ghost btn-sm btn-icon"
-          type="button"
-          title="停止"
-          @click="act(t as Tenant, 'stop')"
-        >
-          <Square :size="14" />
-        </button>
-        <button
-          v-else
-          class="btn btn-ghost btn-sm btn-icon"
-          type="button"
-          title="启动"
-          @click="act(t as Tenant, 'start')"
-        >
-          <Play :size="14" />
-        </button>
-        <button class="btn btn-ghost btn-sm btn-icon" type="button" title="重启" @click="act(t as Tenant, 'restart')">
-          <RotateCw :size="14" />
-        </button>
+        <span v-if="rowBusy[t.id]" class="row small" style="gap: 6px; color: var(--accent)">
+          <LoaderCircle :size="14" class="spin" />
+          {{ rowBusyLabel(rowBusy[t.id]) }}
+        </span>
+        <template v-else>
+          <button
+            v-if="t.status === 'running'"
+            class="btn btn-ghost btn-sm btn-icon"
+            type="button"
+            title="停止"
+            @click="act(t as Tenant, 'stop')"
+          >
+            <Square :size="14" />
+          </button>
+          <button
+            v-else
+            class="btn btn-ghost btn-sm btn-icon"
+            type="button"
+            title="启动"
+            @click="act(t as Tenant, 'start')"
+          >
+            <Play :size="14" />
+          </button>
+          <button class="btn btn-ghost btn-sm btn-icon" type="button" title="重启" @click="act(t as Tenant, 'restart')">
+            <RotateCw :size="14" />
+          </button>
+        </template>
       </template>
     </TenantTable>
 
@@ -532,7 +570,10 @@ function scanStatus(c: AdoptCandidate) {
       <p class="muted small" style="margin-top: 0">
         平台会检查本机每个用户的家目录，发现 Clawbench 数据目录的账号就列出来。勾选后会把它的服务改成平台统一管理，会重启一次、中断几秒；员工原来的密码不变。多个账号会并行处理（最多 3 个），下面能看到每一个的进度。
       </p>
-      <div v-if="scanning" class="muted" style="padding: 20px 0">正在扫描…</div>
+      <div v-if="scanning" class="row muted" style="padding: 20px 0; gap: 8px">
+        <LoaderCircle :size="16" class="spin" />
+        <span>正在逐个检查本机的用户账号和实例状态，账号多时要等十几秒…</span>
+      </div>
       <div v-else-if="scanError" class="muted" style="padding: 20px 0">{{ scanError }}</div>
       <div v-else-if="adoptJob">
         <div class="row-between" style="margin-bottom: 10px; flex-wrap: wrap; gap: 8px">

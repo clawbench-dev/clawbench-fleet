@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onMounted, ref } from 'vue'
-import { AlertTriangle, RotateCcw, Trash2 } from 'lucide-vue-next'
+import { AlertTriangle, LoaderCircle, RefreshCw, RotateCcw, Trash2 } from 'lucide-vue-next'
 import { api, errorMessage } from '../api'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import CopyField from '../components/CopyField.vue'
@@ -16,49 +16,64 @@ const loading = ref(false)
 const restoreTarget = ref<TrashItem | null>(null)
 const purgeTarget = ref<TrashItem | null>(null)
 const password = ref('')
+// 恢复和强制删除都是几秒钟起步的操作（重建 Linux 用户、chown -R、删整个家目录），
+// 记下正在处理的是哪一条，表格里那一行显示进度文案。
+const busyId = ref(0)
+const busyText = ref('')
+const refreshing = ref(false)
 
-async function load() {
+async function load(silent = false) {
+  if (silent) refreshing.value = true
   loading.value = true
   try {
     const res = await api.get<{ items: TrashItem[] }>('/trash')
     items.value = res.items || []
   } catch (e) {
-    toast(errorMessage(e, '加载失败'), 'error')
+    if (!silent) toast(errorMessage(e, '加载失败'), 'error')
   } finally {
     loading.value = false
+    refreshing.value = false
   }
 }
 
-onMounted(load)
+onMounted(() => load())
 
 async function doRestore() {
   if (!restoreTarget.value) return
   const target = restoreTarget.value
-  restoreTarget.value = null
+  busyId.value = target.id
+  busyText.value = '正在恢复…'
   try {
     const res = await api.post<{ tenant: Tenant; password?: string; warning?: string }>(`/trash/${target.id}/restore`)
+    restoreTarget.value = null
     if (res.password) {
       password.value = res.password
     } else {
       toast('租户已恢复', 'success')
     }
     if (res.warning) toast(res.warning, 'error')
-    load()
+    load(true)
   } catch (e) {
     toast(errorMessage(e, '恢复失败'), 'error')
+  } finally {
+    busyId.value = 0
   }
 }
 
 async function doPurge() {
   if (!purgeTarget.value) return
   const target = purgeTarget.value
-  purgeTarget.value = null
+  busyId.value = target.id
+  busyText.value = '正在删除文件…'
   try {
     await api.del(`/trash/${target.id}`)
+    purgeTarget.value = null
     toast('已强制删除', 'success')
-    load()
+    load(true)
   } catch (e) {
     toast(errorMessage(e, '删除失败'), 'error')
+  } finally {
+    busyId.value = 0
   }
 }
 </script>
@@ -71,8 +86,13 @@ async function doPurge() {
           <div class="card-title">已删除的租户</div>
           <div class="card-sub">删除时整个家目录会挪进来，默认保留 30 天后自动清理；期间可以恢复账号和端口，也可以立即强制删除</div>
         </div>
-        <button class="btn btn-sm" type="button" :disabled="loading" @click="load">刷新</button>
+        <button class="btn btn-sm" type="button" :disabled="loading" @click="load()">
+          <RefreshCw v-if="loading" :size="14" class="spin" />
+          {{ loading ? '刷新中…' : '刷新' }}
+        </button>
       </div>
+
+      <div v-if="refreshing" class="refreshing-bar" style="margin-bottom: 10px"><span /></div>
 
       <div v-if="items.length" class="table-wrap">
         <table class="table">
@@ -90,7 +110,11 @@ async function doPurge() {
               </td>
               <td class="mono small">{{ t.port }}</td>
               <td>
-                <div class="actions">
+                <div v-if="busyId === t.id" class="row small" style="gap: 6px; color: var(--accent); justify-content: flex-end">
+                  <LoaderCircle :size="14" class="spin" />
+                  {{ busyText }}
+                </div>
+                <div v-else class="actions">
                   <button class="btn btn-sm" type="button" @click="restoreTarget = t">
                     <RotateCcw :size="13" /> 恢复
                   </button>
@@ -121,6 +145,8 @@ async function doPurge() {
       title="恢复租户"
       :message="`把 ${restoreTarget?.username || ''} 的账号和数据恢复回来，端口保持不变。\n\n如果同名账号已经被占用，恢复会失败。`"
       confirm-text="确认恢复"
+      :busy="!!busyId"
+      busy-text="正在恢复…"
       @cancel="restoreTarget = null"
       @confirm="doRestore"
     />
@@ -131,6 +157,8 @@ async function doPurge() {
       :message="`立即永久删除 ${purgeTarget?.username || ''} 的家目录、项目代码和所有数据，不能恢复。\n\n这个操作会跳过剩余的保留期。`"
       :require-text="purgeTarget?.username"
       confirm-text="永久删除"
+      :busy="!!busyId"
+      busy-text="正在删除文件…"
       danger
       @cancel="purgeTarget = null"
       @confirm="doPurge"
@@ -145,3 +173,15 @@ async function doPurge() {
     </Modal>
   </div>
 </template>
+
+<style scoped>
+.spin {
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+</style>

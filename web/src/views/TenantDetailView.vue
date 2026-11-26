@@ -4,6 +4,7 @@ import { useRoute, useRouter } from 'vue-router'
 import {
   AlertTriangle,
   Download,
+  LoaderCircle,
   FileText,
   KeyRound,
   Play,
@@ -17,6 +18,7 @@ import {
   Wrench,
 } from 'lucide-vue-next'
 import { api, downloadFile, errorMessage } from '../api'
+import BusyState from '../components/BusyState.vue'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import CopyField from '../components/CopyField.vue'
 import EmptyState from '../components/EmptyState.vue'
@@ -186,6 +188,31 @@ async function loadUsage() {
     usageLoading.value = false
   }
 }
+
+const busyLabel = computed(() => {
+  switch (busy.value) {
+    case 'start':
+      return '正在启动实例，等健康检查通过…'
+    case 'stop':
+      return '正在停止实例…'
+    case 'restart':
+      return '正在重启实例，等健康检查通过…'
+    case 'reset':
+      return '正在重置密码并重启实例…'
+    case 'repair':
+      return '正在修复实例，会重启一次…'
+    case 'ssh':
+      return '正在修改 SSH 登录…'
+    case 'backup':
+      return '正在打包数据库和配置…'
+    case 'quota':
+      return '正在保存资源上限，实例会重启一次…'
+    case 'restore':
+      return '正在恢复账号和数据，家目录大的话要等一会儿…'
+    default:
+      return '正在处理…'
+  }
+})
 
 async function act(action: 'start' | 'stop' | 'restart') {
   const labels = { start: '启动', stop: '停止', restart: '重启' }
@@ -415,8 +442,12 @@ async function backupNow() {
   }
 }
 
+const restoreBusy = ref(false)
+const removeBackupBusy = ref(false)
+
 async function doRestore() {
   if (!restoreTarget.value) return
+  restoreBusy.value = true
   try {
     await api.post(`/tenants/${id.value}/backups/${restoreTarget.value.id}/restore`)
     toast('已从备份恢复', 'success')
@@ -424,11 +455,14 @@ async function doRestore() {
     load()
   } catch (e) {
     toast(errorMessage(e, '恢复失败'), 'error')
+  } finally {
+    restoreBusy.value = false
   }
 }
 
 async function doRemoveBackup() {
   if (!removeBackupTarget.value) return
+  removeBackupBusy.value = true
   try {
     await api.del(`/tenants/${id.value}/backups/${removeBackupTarget.value.id}`)
     toast('备份已删除', 'success')
@@ -436,6 +470,8 @@ async function doRemoveBackup() {
     load(true)
   } catch (e) {
     toast(errorMessage(e, '删除失败'), 'error')
+  } finally {
+    removeBackupBusy.value = false
   }
 }
 
@@ -478,9 +514,11 @@ async function openDelete() {
   }
 }
 
+const deleteBusy = ref(false)
+
 async function doDelete() {
   if (!tenant.value) return
-  deleteOpen.value = false
+  deleteBusy.value = true
   try {
     const res = await api.del<{ tenant: Tenant }>(`/tenants/${id.value}`, { confirm: tenant.value.username })
     tenant.value = res.tenant
@@ -490,6 +528,7 @@ async function doDelete() {
   } catch (e) {
     toast(errorMessage(e, '删除失败'), 'error')
   } finally {
+    deleteBusy.value = false
     deleteProcesses.value = []
   }
 }
@@ -499,14 +538,18 @@ function finishDelete() {
   router.push('/tenants')
 }
 
+const forceDeleteBusy = ref(false)
+
 async function doForceDelete() {
   if (!tenant.value) return
+  forceDeleteBusy.value = true
   try {
     await api.del(`/trash/${tenant.value.id}`)
-    forceDeleteOpen.value = false
     toast('已强制删除，数据不可恢复', 'success')
+    // 删完这个租户就不存在了，再留在详情页会一直报错，所以直接回列表。
     router.push('/tenants')
   } catch (e) {
+    forceDeleteBusy.value = false
     toast(errorMessage(e, '强制删除失败'), 'error')
   }
 }
@@ -610,19 +653,24 @@ function download(backup: Backup) {
             :disabled="!!busy"
             @click="act('stop')"
           >
-            <Square :size="15" /> 停止
+            <LoaderCircle v-if="busy === 'stop'" :size="15" class="spin" />
+            <Square v-else :size="15" /> 停止
           </button>
           <button v-else class="btn" type="button" :disabled="!!busy" @click="act('start')">
-            <Play :size="15" /> 启动
+            <LoaderCircle v-if="busy === 'start'" :size="15" class="spin" />
+            <Play v-else :size="15" /> 启动
           </button>
           <button class="btn" type="button" :disabled="!!busy" @click="act('restart')">
-            <RotateCw :size="15" /> 重启
+            <LoaderCircle v-if="busy === 'restart'" :size="15" class="spin" />
+            <RotateCw v-else :size="15" /> 重启
           </button>
           <button class="btn" type="button" :disabled="!!busy" @click="resetPassword">
-            <KeyRound :size="15" /> 重置密码
+            <LoaderCircle v-if="busy === 'reset'" :size="15" class="spin" />
+            <KeyRound v-else :size="15" /> 重置密码
           </button>
           <button class="btn" type="button" :disabled="!!busy" @click="repair">
-            <Wrench :size="15" /> 修复
+            <LoaderCircle v-if="busy === 'repair'" :size="15" class="spin" />
+            <Wrench v-else :size="15" /> 修复
           </button>
           <button
             class="btn btn-danger"
@@ -631,18 +679,23 @@ function download(backup: Backup) {
             :title="tenant.protected ? 'root 是系统账号，不能删除' : ''"
             @click="openDelete"
           >
-            <Trash2 :size="15" /> 删除
+            <LoaderCircle v-if="deleteLoading" :size="15" class="spin" />
+            <Trash2 v-else :size="15" />
+            {{ deleteLoading ? '读取进程…' : '删除' }}
           </button>
         </div>
         <div v-else class="btn-row">
           <button class="btn btn-primary" type="button" :disabled="!!busy" @click="restoreFromTrash">
-            <RotateCcw :size="15" /> 恢复租户
+            <LoaderCircle v-if="busy === 'restore'" :size="15" class="spin" />
+            <RotateCcw v-else :size="15" /> 恢复租户
           </button>
           <button class="btn btn-danger" type="button" :disabled="!!busy" @click="forceDeleteOpen = true">
             <Trash2 :size="15" /> 强制删除
           </button>
         </div>
       </div>
+
+      <BusyState v-if="busy" :text="busyLabel" style="margin-top: 14px; max-width: 520px" />
 
       <div v-if="trashed" class="card" style="margin-top: 14px; padding: 12px; border-color: rgba(179,136,255,.4)">
         <div class="row small" style="color: var(--purple)">
@@ -759,7 +812,8 @@ function download(backup: Backup) {
         </div>
         <div v-if="!trashed" class="form-actions">
           <button class="btn btn-primary" type="button" :disabled="busy === 'quota'" @click="saveQuota">
-            {{ busy === 'quota' ? '保存中…' : '保存并重启' }}
+            <LoaderCircle v-if="busy === 'quota'" :size="14" class="spin" />
+            {{ busy === 'quota' ? '保存并重启中…' : '保存并重启' }}
           </button>
         </div>
       </div>
@@ -785,7 +839,7 @@ function download(backup: Backup) {
         <div class="row-between" style="margin-bottom: 10px">
           <span class="small muted-2">最近 500 行，来自 journalctl</span>
           <button class="btn btn-sm" type="button" :disabled="logsLoading" @click="loadLogs">
-            <RefreshCw :size="14" :class="{ spin: logsLoading }" /> {{ logsLoading ? '读取中…' : '加载日志' }}
+            <RefreshCw :size="14" :class="{ spin: logsLoading }" /> {{ logsLoading ? '正在读 journalctl…' : '加载日志' }}
           </button>
         </div>
         <pre class="pre">{{ logs || '还没有加载日志。点右上角“加载日志”。' }}</pre>
@@ -795,9 +849,11 @@ function download(backup: Backup) {
         <div class="row-between" style="margin-bottom: 10px">
           <span class="small muted-2">每天自动备份数据库和配置，保留最近若干天</span>
           <button class="btn btn-sm btn-primary" type="button" :disabled="busy === 'backup'" @click="backupNow">
+            <LoaderCircle v-if="busy === 'backup'" :size="14" class="spin" />
             {{ busy === 'backup' ? '备份中…' : '立即备份' }}
           </button>
         </div>
+        <BusyState v-if="busy === 'backup'" text="正在打包数据库和配置，数据多时要等几十秒…" style="margin-bottom: 10px" />
         <div v-if="backups.length" class="table-wrap">
           <table class="table">
             <thead><tr><th>时间</th><th>大小</th><th>完整性</th><th>状态</th><th style="text-align: right">操作</th></tr></thead>
@@ -833,6 +889,9 @@ function download(backup: Backup) {
           </div>
         </div>
         <div v-if="usageError" class="small" style="color: var(--red); margin-bottom: 10px">{{ usageError }}</div>
+        <div v-if="usageLoading && usage.length" class="row small muted-2" style="margin-bottom: 10px">
+          <LoaderCircle :size="14" class="spin" /> 正在读取新的用量数据…
+        </div>
         <LoadingState v-if="usageLoading && !usage.length" text="正在读取用量记录…" />
         <div v-else-if="!usage.length" class="muted small" style="padding: 20px 0">
           还没有用量记录。实例运行满 5 分钟后就会出现第一个点。
@@ -854,7 +913,7 @@ function download(backup: Backup) {
       </div>
 
       <div v-else>
-        <LoadingState v-if="auditLoading" text="正在读取操作记录…" />
+        <LoadingState v-if="auditLoading && !audit.length" text="正在读取操作记录…" />
         <div v-else-if="audit.length" class="table-wrap">
           <table class="table">
             <thead><tr><th>时间</th><th>操作</th><th>操作人</th><th>结果</th><th>IP</th></tr></thead>
@@ -880,6 +939,8 @@ function download(backup: Backup) {
     :message="deleteMessage"
     :require-text="tenant?.username"
     :confirm-text="deleteProcesses.length ? '强制结束进程并删除' : '删除并移入回收站'"
+    :busy="deleteBusy"
+    busy-text="正在删除…"
     danger
     @cancel="deleteOpen = false"
     @confirm="doDelete"
@@ -909,6 +970,8 @@ function download(backup: Backup) {
     :message="`立即永久删除 ${tenant?.username} 的家目录、项目代码和所有数据，不能恢复。\n\n这个操作只在租户已经移入回收站后可用。`"
     :require-text="tenant?.username"
     confirm-text="永久删除"
+    :busy="forceDeleteBusy"
+    busy-text="正在删除文件…"
     danger
     @cancel="forceDeleteOpen = false"
     @confirm="doForceDelete"
@@ -919,6 +982,8 @@ function download(backup: Backup) {
     title="从备份恢复"
     :message="`将用 ${restoreTarget ? formatTime(restoreTarget.created_at) : ''} 的数据库覆盖当前数据。\n\n实例会先停止再启动，配置保持不变。恢复前会自动保留一份当前数据库。`"
     confirm-text="确认恢复"
+    :busy="restoreBusy"
+    busy-text="正在恢复…"
     danger
     @cancel="restoreTarget = null"
     @confirm="doRestore"
@@ -929,6 +994,8 @@ function download(backup: Backup) {
     title="删除备份"
     message="删除后这份备份就不能再用来恢复了。确定吗？"
     confirm-text="删除"
+    :busy="removeBackupBusy"
+    busy-text="正在删除…"
     danger
     @cancel="removeBackupTarget = null"
     @confirm="doRemoveBackup"
@@ -949,6 +1016,7 @@ function download(backup: Backup) {
     <template #footer>
       <button class="btn" type="button" @click="profileOpen = false">取消</button>
       <button class="btn btn-primary" type="button" :disabled="busy === 'profile'" @click="saveProfile">
+        <LoaderCircle v-if="busy === 'profile'" :size="14" class="spin" />
         {{ busy === 'profile' ? '保存中…' : '保存' }}
       </button>
     </template>
@@ -973,6 +1041,7 @@ function download(backup: Backup) {
     <template #footer>
       <button class="btn" type="button" @click="portOpen = false">取消</button>
       <button class="btn btn-primary" type="button" :disabled="busy === 'port'" @click="savePort">
+        <LoaderCircle v-if="busy === 'port'" :size="14" class="spin" />
         {{ busy === 'port' ? '保存中…' : '保存修改' }}
       </button>
     </template>

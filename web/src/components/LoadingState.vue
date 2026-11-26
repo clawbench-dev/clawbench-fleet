@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { LoaderCircle } from 'lucide-vue-next'
 
-defineProps<{ text?: string }>()
+withDefaults(defineProps<{ text?: string }>(), { text: '加载中…' })
 </script>
 
 <template>
   <div class="loading">
     <LoaderCircle class="spin" />
-    <span>{{ text || '加载中…' }}</span>
+    <span>{{ text }}</span>
   </div>
 </template>
 

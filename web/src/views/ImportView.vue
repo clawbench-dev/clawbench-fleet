@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, ref } from 'vue'
-import { AlertTriangle, CheckCircle2, Download, FileSpreadsheet, UploadCloud } from 'lucide-vue-next'
+import { AlertTriangle, CheckCircle2, Download, FileSpreadsheet, LoaderCircle, UploadCloud } from 'lucide-vue-next'
 import { api, downloadFile, errorMessage } from '../api'
 import { toast } from '../stores/toast'
 import type { ImportRow, Job } from '../types'
@@ -150,7 +150,8 @@ function downloadSample() {
       <div class="row-between" style="margin-top: 14px">
         <div class="small muted-2">导入前会先检查重名、格式和端口是否够用，不会直接写数据。</div>
         <button class="btn btn-primary" type="button" :disabled="!file || previewing" @click="doPreview">
-          {{ previewing ? '检查中…' : '预览' }}
+          <LoaderCircle v-if="previewing" :size="14" class="spin" />
+          {{ previewing ? '正在检查名单…' : '预览' }}
         </button>
       </div>
 
@@ -172,7 +173,8 @@ function downloadSample() {
           :disabled="importing || importable === 0"
           @click="startImport"
         >
-          <FileSpreadsheet :size="15" />
+          <LoaderCircle v-if="importing" :size="15" class="spin" />
+          <FileSpreadsheet v-else :size="15" />
           {{ importing ? '正在提交…' : `开始导入 ${importable} 个` }}
         </button>
       </div>
@@ -253,6 +255,16 @@ function downloadSample() {
 </template>
 
 <style scoped>
+.spin {
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
 .dropzone {
   display: flex;
   flex-direction: column;
