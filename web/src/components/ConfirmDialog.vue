@@ -30,6 +30,7 @@ const canConfirm = computed(() => {
 <template>
   <Modal v-if="open" :title="title" @close="emit('cancel')">
     <p class="muted" style="white-space: pre-wrap">{{ message }}</p>
+    <slot />
     <div v-if="requireText" class="field" style="margin-top: 16px">
       <label>请输入 <span class="mono">{{ requireText }}</span> 以确认</label>
       <input v-model="typed" class="input" autocomplete="off" />

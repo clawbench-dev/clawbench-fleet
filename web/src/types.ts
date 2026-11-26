@@ -47,6 +47,13 @@ export interface Tenant {
   protected: boolean
 }
 
+// UserProcess is one process the tenant account is running, listed before a
+// delete so the operator knows what will be force-ended.
+export interface UserProcess {
+  pid: number
+  command: string
+}
+
 export interface MetricSample {
   at: string
   cpu_percent: number

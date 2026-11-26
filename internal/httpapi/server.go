@@ -72,6 +72,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/tenants/import", s.protected(s.handleImport))
 	s.mux.HandleFunc("GET /api/tenants/{id}", s.protected(s.handleGetTenant))
 	s.mux.HandleFunc("PATCH /api/tenants/{id}", s.protected(s.handleUpdateTenant))
+	s.mux.HandleFunc("GET /api/tenants/{id}/processes", s.protected(s.handleTenantProcesses))
 	s.mux.HandleFunc("DELETE /api/tenants/{id}", s.protected(s.handleDeleteTenant))
 	s.mux.HandleFunc("POST /api/tenants/{id}/start", s.protected(s.handleStart))
 	s.mux.HandleFunc("POST /api/tenants/{id}/stop", s.protected(s.handleStop))

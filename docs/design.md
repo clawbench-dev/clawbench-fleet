@@ -412,15 +412,16 @@ bob,李四,产品部
 
 删除步骤：
 
-1. 二次确认：要求输入登录名。
+1. 二次确认：先列出这个账号正在运行的进程和命令行，要求输入登录名确认。
 2. 停止并禁用服务。
-3. 删除 systemd 单元。
-4. 统计家目录大小，显示给管理员确认。
-5. 把整个 `/home/<username>` 移到 `/var/lib/clawbench-fleet/trash/<username>-<时间>/home`。
-6. 写一份 `meta.json`：登录名、UID/GID、端口、显示名、删除时间、原家目录。
-7. `userdel <username>`（家目录已经移走，不加 `-r`）。
-8. 端口标记为“回收站占用”，不释放。
-9. 状态改为 `trashed`。
+3. 强制结束该账号剩下的所有进程（SSH 会话、后台任务）。不这么做，`userdel` 会因为账号仍被占用而失败。
+4. 删除 systemd 单元。
+5. 统计家目录大小，显示给管理员确认。
+6. 把整个 `/home/<username>` 移到 `/var/lib/clawbench-fleet/trash/<username>-<时间>/home`。
+7. 写一份 `meta.json`：登录名、UID/GID、端口、显示名、删除时间、原家目录。
+8. `userdel <username>`（家目录已经移走，不加 `-r`）。
+9. 端口标记为“回收站占用”，不释放。
+10. 状态改为 `trashed`。
 
 回收站页面：
 

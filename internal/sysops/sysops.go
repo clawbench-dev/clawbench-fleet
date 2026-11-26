@@ -28,6 +28,13 @@ type UserInfo struct {
 	Gecos    string
 }
 
+// UserProcess is one process owned by a local account. The command line is
+// shown to the operator before a delete, so it has to be readable as-is.
+type UserProcess struct {
+	PID     int    `json:"pid"`
+	Command string `json:"command"`
+}
+
 // Listener is one process listening on a TCP port. Clawbench instances started
 // with --port do not write that port back to config.yaml, so the socket is the
 // only reliable source for the port an existing instance actually uses.
@@ -86,6 +93,10 @@ type System interface {
 	// that escaped the systemd unit (an SSH shell, a background build). It is
 	// used when a tenant has to be shut down for exceeding its disk limit.
 	KillUserProcesses(ctx context.Context, username string) error
+	// UserProcesses lists what the account is running right now, with the
+	// command line of each process. The delete dialog shows this list and the
+	// operator confirms before the account is removed.
+	UserProcesses(ctx context.Context, username string) ([]UserProcess, error)
 	// SSHStatus reports whether this machine's sshd exists, runs, and accepts
 	// password logins. It never edits sshd_config.
 	SSHStatus(ctx context.Context) (SSHStatus, error)

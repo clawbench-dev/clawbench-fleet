@@ -16,6 +16,7 @@ import (
 
 	"clawbench-fleet/internal/domain"
 	"clawbench-fleet/internal/store"
+	"clawbench-fleet/internal/sysops"
 )
 
 func (s *Service) GetTenant(id int64) (*domain.Tenant, error) {
@@ -905,6 +906,17 @@ type trashMeta struct {
 	SizeBytes   int64  `json:"size_bytes"`
 }
 
+// TenantProcesses lists what the account is running right now. The delete
+// dialog shows it, so the operator sees exactly what a forced delete will end
+// before agreeing to it.
+func (s *Service) TenantProcesses(ctx context.Context, id int64) ([]sysops.UserProcess, error) {
+	t, err := s.tenantByID(id)
+	if err != nil {
+		return nil, err
+	}
+	return s.Sys.UserProcesses(ctx, t.Username)
+}
+
 func (s *Service) DeleteTenant(ctx context.Context, id int64, confirmName string, ac AuditContext) (*domain.Tenant, error) {
 	t, getErr := s.tenantByID(id)
 	if getErr != nil {
@@ -932,6 +944,14 @@ func (s *Service) DeleteTenant(ctx context.Context, id int64, confirmName string
 	if err := s.Sys.Stop(ctx, t.UnitName); err != nil {
 		_ = s.Store.SetTenantStatus(t.ID, oldStatus, err.Error())
 		return nil, fmt.Errorf("停止服务失败：%w", err)
+	}
+	// Stop only ends the unit. A shell or a background job left behind still
+	// holds the account and makes userdel refuse, so everything remaining is
+	// force-ended here. The operator saw this list in the delete dialog and
+	// confirmed it, so no second prompt is needed.
+	if err := s.killTenantProcesses(ctx, t); err != nil {
+		_ = s.Store.SetTenantStatus(t.ID, oldStatus, err.Error())
+		return nil, fmt.Errorf("强制结束账号进程失败：%w", err)
 	}
 	_ = s.Sys.RemoveUnit(ctx, t.UnitName)
 	_ = s.reloadUnits(ctx)

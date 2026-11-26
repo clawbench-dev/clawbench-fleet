@@ -11,6 +11,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -172,6 +173,33 @@ func (f *Fake) KillUserProcesses(ctx context.Context, username string) error {
 		_ = f.Stop(ctx, name)
 	}
 	return nil
+}
+
+// UserProcesses reports the simulated instance as the account's only process,
+// which is what the delete dialog lists in --dev.
+func (f *Fake) UserProcesses(ctx context.Context, username string) ([]UserProcess, error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	var out []UserProcess
+	for _, u := range f.units {
+		if u.username != username || u.server == nil {
+			continue
+		}
+		out = append(out, UserProcess{PID: os.Getpid(), Command: fakeExecLine(u.content, u.port)})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Command < out[j].Command })
+	return out, nil
+}
+
+// fakeExecLine prefers the unit's ExecStart so the dialog shows the same text
+// production would, and falls back to a plausible command for older units.
+func fakeExecLine(content string, port int) string {
+	for _, line := range strings.Split(content, "\n") {
+		if rest, ok := strings.CutPrefix(strings.TrimSpace(line), "ExecStart="); ok && rest != "" {
+			return rest
+		}
+	}
+	return fmt.Sprintf("clawbench --port %d", port)
 }
 
 // SSHStatus reports a healthy sshd so the dev UI shows the same green state

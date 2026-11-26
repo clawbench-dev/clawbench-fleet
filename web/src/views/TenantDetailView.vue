@@ -26,7 +26,7 @@ import LineChart from '../components/LineChart.vue'
 import StatusBadge from '../components/StatusBadge.vue'
 import type { Series } from '../components/LineChart.vue'
 import { toast } from '../stores/toast'
-import type { AuditEntry, Backup, MetricSample, SSHStatus, Tenant } from '../types'
+import type { AuditEntry, Backup, MetricSample, SSHStatus, Tenant, UserProcess } from '../types'
 import { actionLabel, formatAgo, formatBytes, formatPercent, formatTime } from '../utils'
 
 const route = useRoute()
@@ -47,6 +47,11 @@ const passwordTitle = ref('新密码')
 const deleteOpen = ref(false)
 const deleteDoneOpen = ref(false)
 const forceDeleteOpen = ref(false)
+// The delete dialog lists what the account is still running, because the
+// delete force-ends every one of these processes.
+const deleteProcesses = ref<UserProcess[]>([])
+const deleteProcessesError = ref('')
+const deleteLoading = ref(false)
 const restoreTarget = ref<Backup | null>(null)
 const removeBackupTarget = ref<Backup | null>(null)
 const trashed = computed(() => tenant.value?.status === 'trashed')
@@ -434,6 +439,45 @@ async function doRemoveBackup() {
   }
 }
 
+const deleteMessage = computed(() => {
+  const base = `确定要删除 ${tenant.value?.username || ''} 吗？\n\n服务会停止，Linux 账号会删除，整个家目录会移进回收站保留 30 天。\n删除完成后可以立即强制删除，也可以等 30 天后自动清理。`
+  if (deleteProcessesError.value) {
+    return `${base}\n\n读取进程列表失败：${deleteProcessesError.value}\n删除时仍会强制结束这个账号的所有进程。`
+  }
+  if (!deleteProcesses.value.length) {
+    return `${base}\n\n这个账号当前没有在运行的进程。`
+  }
+  return `${base}\n\n这个账号还有 ${deleteProcesses.value.length} 个进程在运行，确认后会全部强制结束：`
+})
+
+const maxListedProcesses = 40
+const deleteProcessLines = computed(() => {
+  const shown = deleteProcesses.value.slice(0, maxListedProcesses)
+  const lines = shown.map((p) => `${p.pid}  ${p.command}`)
+  if (deleteProcesses.value.length > shown.length) {
+    lines.push(`……还有 ${deleteProcesses.value.length - shown.length} 个进程未列出`)
+  }
+  return lines.join('\n')
+})
+
+async function openDelete() {
+  if (deleteLoading.value || !tenant.value) return
+  deleteProcesses.value = []
+  deleteProcessesError.value = ''
+  deleteLoading.value = true
+  try {
+    const res = await api.get<{ items: UserProcess[] }>(`/tenants/${id.value}/processes`)
+    deleteProcesses.value = res.items || []
+  } catch (e) {
+    // Not being able to read the list must not block the delete, but the
+    // operator has to know the list is unknown rather than empty.
+    deleteProcessesError.value = errorMessage(e, '未知错误')
+  } finally {
+    deleteLoading.value = false
+    deleteOpen.value = true
+  }
+}
+
 async function doDelete() {
   if (!tenant.value) return
   deleteOpen.value = false
@@ -445,6 +489,8 @@ async function doDelete() {
     load(true)
   } catch (e) {
     toast(errorMessage(e, '删除失败'), 'error')
+  } finally {
+    deleteProcesses.value = []
   }
 }
 
@@ -581,9 +627,9 @@ function download(backup: Backup) {
           <button
             class="btn btn-danger"
             type="button"
-            :disabled="!!busy || tenant.protected"
+            :disabled="!!busy || tenant.protected || deleteLoading"
             :title="tenant.protected ? 'root 是系统账号，不能删除' : ''"
-            @click="deleteOpen = true"
+            @click="openDelete"
           >
             <Trash2 :size="15" /> 删除
           </button>
@@ -831,13 +877,15 @@ function download(backup: Backup) {
   <ConfirmDialog
     :open="deleteOpen"
     title="删除租户"
-    :message="`确定要删除 ${tenant?.username} 吗？\n\n服务会停止，Linux 账号会删除，整个家目录会移进回收站保留 30 天。\n删除完成后可以立即强制删除，也可以等 30 天后自动清理。`"
+    :message="deleteMessage"
     :require-text="tenant?.username"
-    confirm-text="删除并移入回收站"
+    :confirm-text="deleteProcesses.length ? '强制结束进程并删除' : '删除并移入回收站'"
     danger
     @cancel="deleteOpen = false"
     @confirm="doDelete"
-  />
+  >
+    <pre v-if="deleteProcesses.length" class="pre" style="margin-top: 12px; max-height: 240px">{{ deleteProcessLines }}</pre>
+  </ConfirmDialog>
 
   <Modal v-if="deleteDoneOpen" title="已移入回收站" @close="finishDelete">
     <p class="muted" style="white-space: pre-wrap">

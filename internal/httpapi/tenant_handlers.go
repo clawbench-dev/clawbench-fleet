@@ -115,6 +115,20 @@ func (s *Server) handleUpdateTenant(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{fieldTenant: s.svc.TenantDTOFor(*t, r.Host)})
 }
 
+func (s *Server) handleTenantProcesses(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "bad_id", err.Error())
+		return
+	}
+	items, err := s.svc.TenantProcesses(r.Context(), id)
+	if err != nil {
+		writeServiceErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{fieldItems: items})
+}
+
 func (s *Server) handleDeleteTenant(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {

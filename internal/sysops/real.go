@@ -10,6 +10,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -133,6 +134,70 @@ func (r *Real) KillUserProcesses(ctx context.Context, username string) error {
 		return err
 	}
 	return waitUserProcsGone(ctx, uid, 25)
+}
+
+// maxCommandLen caps one command line. A process can put megabytes into argv,
+// and the list is read in a dialog, not audited for completeness.
+const maxCommandLen = 500
+
+// UserProcesses lists the processes of the account with their command lines.
+// It walks the same /proc entries KillUserProcesses signals, so what the
+// operator confirms is what will actually be ended.
+func (r *Real) UserProcesses(ctx context.Context, username string) ([]UserProcess, error) {
+	uid, _, err := r.LookupIDs(ctx, username)
+	if err != nil {
+		exists, existsErr := r.UserExists(ctx, username)
+		if existsErr == nil && !exists {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if uid <= 0 {
+		return nil, nil
+	}
+	entries, err := os.ReadDir("/proc")
+	if err != nil {
+		return nil, err
+	}
+	var out []UserProcess
+	for _, entry := range entries {
+		pid, convErr := strconv.Atoi(entry.Name())
+		if convErr != nil {
+			continue
+		}
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		if !processOwnedBy(pid, uid) || isZombie(pid) {
+			continue
+		}
+		out = append(out, UserProcess{PID: pid, Command: procCommand(pid)})
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].PID < out[j].PID })
+	return out, nil
+}
+
+// procCommand reads argv from /proc. Kernel threads have an empty cmdline, so
+// the comm name is the fallback instead of an empty row.
+func procCommand(pid int) string {
+	if data, err := os.ReadFile(fmt.Sprintf("/proc/%d/cmdline", pid)); err == nil {
+		if cmd := strings.TrimSpace(strings.ReplaceAll(string(data), "\x00", " ")); cmd != "" {
+			return truncateCommand(cmd)
+		}
+	}
+	if data, err := os.ReadFile(fmt.Sprintf("/proc/%d/comm", pid)); err == nil {
+		return strings.TrimSpace(string(data))
+	}
+	return ""
+}
+
+// truncateCommand cuts by runes so a Chinese path is never split mid-character.
+func truncateCommand(cmd string) string {
+	runes := []rune(cmd)
+	if len(runes) <= maxCommandLen {
+		return cmd
+	}
+	return string(runes[:maxCommandLen]) + "…"
 }
 
 func killUserProcs(ctx context.Context, uid int, sig syscall.Signal) error {
