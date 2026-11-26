@@ -61,7 +61,7 @@ func (s *Service) GuestPageFor(browserHost string, q GuestQuery) (*GuestPage, er
 		q.Page = 1
 	}
 	if q.PageSize < 1 {
-		q.PageSize = 20
+		q.PageSize = 200
 	}
 	if q.PageSize > 200 {
 		q.PageSize = 200

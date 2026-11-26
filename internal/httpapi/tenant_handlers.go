@@ -13,7 +13,7 @@ import (
 
 func (s *Server) handleListTenants(w http.ResponseWriter, r *http.Request) {
 	page := queryInt(r, "page", 1)
-	size := queryInt(r, "page_size", 50)
+	size := queryInt(r, "page_size", 200)
 	f := store.TenantFilter{
 		Query:  r.URL.Query().Get("q"),
 		Status: r.URL.Query().Get("status"),

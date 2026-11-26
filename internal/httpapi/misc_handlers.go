@@ -30,7 +30,7 @@ func (s *Server) handleAudit(w http.ResponseWriter, r *http.Request) {
 		From:     r.URL.Query().Get("from"),
 		To:       r.URL.Query().Get("to"),
 		Page:     queryInt(r, "page", 1),
-		PageSize: queryInt(r, "page_size", 50),
+		PageSize: queryInt(r, "page_size", 200),
 	}
 	items, total, err := s.svc.ListAudit(f)
 	if err != nil {
