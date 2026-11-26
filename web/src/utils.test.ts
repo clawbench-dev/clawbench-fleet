@@ -88,10 +88,14 @@ describe('formatAgo', () => {
     expect(formatAgo('yesterday', now)).toBe('yesterday')
   })
 
-  it('counts minutes, hours and days', () => {
-    expect(formatAgo('2026-11-21T11:59:40Z', now)).toBe('刚刚')
-    expect(formatAgo('2026-11-21T11:30:00Z', now)).toBe('30 分钟前')
-    expect(formatAgo('2026-11-21T09:00:00Z', now)).toBe('3 小时前')
+  it('calls anything within a day 1 天内', () => {
+    expect(formatAgo('2026-11-21T11:59:40Z', now)).toBe('1 天内')
+    expect(formatAgo('2026-11-21T09:00:00Z', now)).toBe('1 天内')
+    expect(formatAgo('2026-11-20T12:00:01Z', now)).toBe('1 天内')
+  })
+
+  it('counts whole days past the first day', () => {
+    expect(formatAgo('2026-11-20T12:00:00Z', now)).toBe('1 天前')
     expect(formatAgo('2026-11-18T12:00:00Z', now)).toBe('3 天前')
   })
 
