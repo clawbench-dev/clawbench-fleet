@@ -98,6 +98,7 @@ func (s *Service) installUploaded(tmpName, version string, ac AuditContext) (*do
 		}
 		v.Status = "current"
 	}
+	s.pruneVersions()
 	s.Audit(ac, "upgrade.upload", nil, map[string]any{fieldVersion: version, "sha256": sum}, nil)
 	return v, nil
 }

@@ -171,6 +171,7 @@ func (s *Service) installFromNpmLocked(ctx context.Context, version string, ac A
 		}
 		v.Status = "current"
 	}
+	s.pruneVersions()
 	s.Audit(ac, "upgrade.npm_install", nil, map[string]any{
 		fieldVersion: label, "npm_package": pkg, "npm_version": version, "sha256": sum,
 	}, nil)

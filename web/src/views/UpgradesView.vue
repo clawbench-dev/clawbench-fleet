@@ -411,7 +411,7 @@ function statusText(v: Version): string {
       <div class="card-header">
         <div>
           <div class="card-title">已安装版本</div>
-          <div class="card-sub">试点会先切软链、只重启选中的实例；失败会自动切回去</div>
+          <div class="card-sub">只保留最近 5 个版本（当前版和上一版始终保留）；试点只重启选中的实例，失败会自动切回去</div>
         </div>
         <div class="row">
           <select v-model.number="pilotTenant" class="select" style="width: 190px">

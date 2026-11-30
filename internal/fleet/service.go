@@ -141,6 +141,9 @@ func New(cfg config.Config, st *store.Store, sys sysops.System) (*Service, error
 	if _, err := st.MarkInterruptedJobs(); err != nil {
 		return nil, err
 	}
+	// Shrink a library that grew before the retention limit existed, and keep
+	// it bounded even when no new version is installed for a long time.
+	s.pruneVersions()
 	return s, nil
 }
 
