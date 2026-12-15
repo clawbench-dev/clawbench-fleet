@@ -74,7 +74,7 @@ func (s *Service) EnsureCertificate() (string, error) {
 // configured public host, the hosts the server actually answers on, and
 // loopback so local health checks keep working.
 func (s *Service) certHosts() []string {
-	hosts := []string{"localhost", "127.0.0.1"}
+	hosts := []string{"localhost", loopbackIPv4}
 	if st := s.Settings(); st.PublicHost != "" {
 		hosts = append(hosts, st.PublicHost)
 	}

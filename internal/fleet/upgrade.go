@@ -341,10 +341,10 @@ func (s *Service) runUpgrade(jobID int64, version, oldVersion string, tenants []
 		}
 		result, _ := json.Marshal(map[string]any{"failed": failed, "rolled_back_to": oldVersion})
 		_ = s.Store.FinishJob(jobID, domain.JobFailed, string(result))
-		s.Audit(ac, auditAction, nil, map[string]any{"version": version, "failed": failed, "rolled_back_to": oldVersion}, errors.New("批量升级失败，已回滚"))
+		s.Audit(ac, auditAction, nil, map[string]any{fieldVersion: version, "failed": failed, "rolled_back_to": oldVersion}, errors.New("批量升级失败，已回滚"))
 		return
 	}
-	result, _ := json.Marshal(map[string]any{"upgraded": len(tenants), "version": version})
+	result, _ := json.Marshal(map[string]any{"upgraded": len(tenants), fieldVersion: version})
 	_ = s.Store.FinishJob(jobID, domain.JobSucceeded, string(result))
 	s.Audit(ac, auditAction, nil, map[string]any{"version": version, "upgraded": len(tenants)}, nil)
 }

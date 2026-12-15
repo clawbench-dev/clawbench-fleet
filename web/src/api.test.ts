@@ -64,6 +64,14 @@ describe('api', () => {
     expect((calls[0].init.headers as Record<string, string>)['Content-Type']).toBeUndefined()
   })
 
+  it('appends extra fields to the upload form', async () => {
+    mockFetch(() => json({ ok: true }))
+    await api.upload('/market/upload?kind=skills', new File(['x'], 'a.zip'), { version: '1.2.0' })
+    const body = calls[0].init.body as FormData
+    expect(body.get('version')).toBe('1.2.0')
+    expect(body.get('file')).toBeTruthy()
+  })
+
   it('turns error responses into ApiError', async () => {
     mockFetch(() => json({ error: { code: 'not_found', message: '租户不存在' } }, 404))
     await expect(api.get('/tenants/9')).rejects.toMatchObject({ status: 404, code: 'not_found', message: '租户不存在' })

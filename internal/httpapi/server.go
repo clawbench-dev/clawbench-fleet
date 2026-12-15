@@ -119,6 +119,24 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/settings/cert/regenerate", s.protected(s.handleRegenerateCert))
 	s.mux.HandleFunc("POST /api/tenants/{id}/apply-config", s.protected(s.handleApplyTenantConfig))
 
+	// Resource center (admin): hosted apps, skills and MCP definitions.
+	s.mux.HandleFunc("GET /api/market/items", s.protected(s.handleMarketList))
+	s.mux.HandleFunc("GET /api/market/item", s.protected(s.handleMarketItem))
+	s.mux.HandleFunc("POST /api/market/upload", s.protected(s.handleMarketUpload))
+	s.mux.HandleFunc("POST /api/market/mcp", s.protected(s.handleMarketMCP))
+	s.mux.HandleFunc("DELETE /api/market/item", s.protected(s.handleMarketDelete))
+	s.mux.HandleFunc("GET /api/market/item/download", s.protected(s.handleMarketDownload))
+	s.mux.HandleFunc("GET /api/market/info", s.protected(s.handleMarketInfo))
+
+	// Read-only market endpoints consumed by tenant instances. They live
+	// outside /api so they are reachable without an admin session.
+	s.mux.HandleFunc("GET /market/apps/index.json", s.marketPublic(s.handlePublicAppsIndex))
+	s.mux.HandleFunc("GET /market/apps/packages/{id}/{version}", s.marketPublic(s.handlePublicPackage(domain.MarketKindApps)))
+	s.mux.HandleFunc("GET /market/skills/index.json", s.marketPublic(s.handlePublicSkillsIndex))
+	s.mux.HandleFunc("GET /market/skills/packages/{id}/{version}", s.marketPublic(s.handlePublicPackage(domain.MarketKindSkills)))
+	s.mux.HandleFunc("GET /market/mcp/v0.1/servers", s.marketPublic(s.handlePublicMCPServers))
+	s.mux.HandleFunc("GET /market/mcp/v0.1/servers/{name}/versions/latest", s.marketPublic(s.handlePublicMCPServerDetail))
+
 	s.mux.HandleFunc("/", s.serveStatic)
 }
 
@@ -206,7 +224,7 @@ func (s *Server) withHeaders(next http.Handler) http.Handler {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 		w.Header().Set("X-Frame-Options", "DENY")
 		w.Header().Set("Referrer-Policy", "no-referrer")
-		if strings.HasPrefix(r.URL.Path, "/api/") {
+		if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/market/") {
 			w.Header().Set("Cache-Control", "no-store")
 		}
 		if r.URL.Path == "/guest" {
@@ -230,10 +248,10 @@ func (s *Server) withRecover(next http.Handler) http.Handler {
 
 func (s *Server) handleHealth(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{
-		"app":     "clawbench-fleet",
-		"version": version.Version,
-		"mode":    s.svc.Sys.Mode(),
-		"time":    time.Now().Format(time.RFC3339),
+		"app":        "clawbench-fleet",
+		fieldVersion: version.Version,
+		"mode":       s.svc.Sys.Mode(),
+		"time":       time.Now().Format(time.RFC3339),
 	})
 }
 

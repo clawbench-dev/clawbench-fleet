@@ -26,6 +26,18 @@ type Config struct {
 	System    SystemConfig    `yaml:"system"`
 	SSH       SSHConfig       `yaml:"ssh"`
 	Dev       bool            `yaml:"dev"`
+	Market    MarketConfig    `yaml:"market"`
+}
+
+// MarketConfig controls the tenant-facing resource center endpoints.
+type MarketConfig struct {
+	// BaseURL overrides the address written into tenant configs. Empty means
+	// derive it from listen (and the TLS setting).
+	BaseURL string `yaml:"base_url"`
+	// Token, when set, requires "Authorization: Bearer <token>" on /market/*
+	// requests and is written into each tenant's market source. When empty,
+	// /market/* only accepts requests from loopback (same-host instances).
+	Token string `yaml:"token"`
 }
 
 // SSHConfig controls the shell access given to tenant accounts. The platform

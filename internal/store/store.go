@@ -201,6 +201,32 @@ func (s *Store) migrate() error {
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_metric_samples_tenant ON metric_samples(tenant_id, at)`,
 		`CREATE INDEX IF NOT EXISTS idx_metric_samples_at ON metric_samples(at)`,
+		`CREATE TABLE IF NOT EXISTS market_items (
+			kind TEXT NOT NULL,
+			id TEXT NOT NULL,
+			name TEXT NOT NULL DEFAULT '',
+			description TEXT NOT NULL DEFAULT '',
+			publisher TEXT NOT NULL DEFAULT '',
+			icon TEXT NOT NULL DEFAULT '',
+			categories TEXT NOT NULL DEFAULT '[]',
+			created_at TEXT NOT NULL,
+			updated_at TEXT NOT NULL,
+			PRIMARY KEY (kind, id)
+		)`,
+		`CREATE TABLE IF NOT EXISTS market_versions (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			kind TEXT NOT NULL,
+			item_id TEXT NOT NULL,
+			version TEXT NOT NULL,
+			sha256 TEXT NOT NULL DEFAULT '',
+			size_bytes INTEGER NOT NULL DEFAULT 0,
+			file_path TEXT NOT NULL DEFAULT '',
+			capabilities TEXT NOT NULL DEFAULT '[]',
+			server_json TEXT NOT NULL DEFAULT '',
+			uploaded_at TEXT NOT NULL,
+			UNIQUE (kind, item_id, version)
+		)`,
+		`CREATE INDEX IF NOT EXISTS idx_market_versions_item ON market_versions(kind, item_id, id DESC)`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.Exec(stmt); err != nil {

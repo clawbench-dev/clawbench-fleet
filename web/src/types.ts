@@ -293,3 +293,37 @@ export interface Page<T> {
   page: number
   page_size: number
 }
+
+export interface MarketVersion {
+  version: string
+  sha256: string
+  size_bytes: number
+  capabilities?: string[]
+  uploaded_at: string
+}
+
+export interface MarketItem {
+  kind: string
+  id: string
+  name: string
+  description: string
+  publisher: string
+  icon: string
+  version: string
+  sha256: string
+  size_bytes: number
+  capabilities: string[]
+  categories: string[]
+  server?: Record<string, unknown>
+  created_at: string
+  updated_at: string
+  versions?: MarketVersion[]
+}
+
+export interface MarketInfo {
+  base_url: string
+  sources: Record<string, string>
+  source_types: Record<string, string>
+  source_id: string
+  source_name: string
+}

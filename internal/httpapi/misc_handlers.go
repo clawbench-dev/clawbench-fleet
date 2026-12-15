@@ -150,7 +150,7 @@ func (s *Server) handleApplyTenantConfig(w http.ResponseWriter, r *http.Request)
 }
 
 func (s *Server) serveStatic(w http.ResponseWriter, r *http.Request) {
-	if strings.HasPrefix(r.URL.Path, "/api/") {
+	if strings.HasPrefix(r.URL.Path, "/api/") || strings.HasPrefix(r.URL.Path, "/market/") {
 		writeErr(w, http.StatusNotFound, "not_found", "接口不存在")
 		return
 	}

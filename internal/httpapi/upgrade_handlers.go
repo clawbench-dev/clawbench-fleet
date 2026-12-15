@@ -41,7 +41,7 @@ func (s *Server) handleUploadVersion(w http.ResponseWriter, r *http.Request) {
 		writeServiceErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"version": v})
+	writeJSON(w, http.StatusCreated, map[string]any{fieldVersion: v})
 }
 
 func (s *Server) handlePilot(w http.ResponseWriter, r *http.Request) {
@@ -190,5 +190,5 @@ func (s *Server) handleNpmInstall(w http.ResponseWriter, r *http.Request) {
 		writeServiceErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]any{"version": v})
+	writeJSON(w, http.StatusCreated, map[string]any{fieldVersion: v})
 }

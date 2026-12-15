@@ -12,6 +12,7 @@ const (
 	fieldPort      = "port"
 	fieldUID       = "uid"
 	fieldVersion   = "version"
+	loopbackIPv4   = "127.0.0.1"
 	fieldDone      = "done"
 	fieldCPUQuota  = "cpu_quota"
 	fieldMemoryMax = "memory_max"

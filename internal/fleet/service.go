@@ -573,6 +573,10 @@ func (s *Service) writeTenantConfig(t *domain.Tenant, password string) error {
 
 	// Unified config last, so it wins over anything already in the file.
 	applyTenantConfigEntries(cfg, s.TenantConfig())
+	// The platform's own market source is merged in after that so every
+	// tenant sees the hosted apps/skills/MCP, without removing sources the
+	// tenant added by hand.
+	s.applyMarketSources(cfg)
 
 	data, err := yamlMarshal(cfg)
 	if err != nil {
@@ -754,7 +758,7 @@ func (s *Service) getHealth(ctx context.Context, client *http.Client, rawURL str
 // the instance itself, so anything else would turn the health check into a
 // request to an address the instance picks.
 func isLoopbackHost(host string) bool {
-	return host == "127.0.0.1" || host == "localhost" || host == "::1"
+	return host == loopbackIPv4 || host == "localhost" || host == "::1"
 }
 
 func (s *Service) waitHealthy(ctx context.Context, port int, wantVersion string, timeout time.Duration) (*domain.HealthInfo, error) {
