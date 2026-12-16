@@ -774,7 +774,8 @@ function download(backup: Backup) {
                 v-if="!trashed"
                 class="btn btn-ghost btn-sm"
                 type="button"
-                :disabled="!!busy"
+                :disabled="!!busy || tenant.protected"
+                :title="tenant.protected ? 'root 是系统账号，平台不修改它的 SSH 设置' : ''"
                 @click="tenant.ssh_enabled ? (sshDisableOpen = true) : setSSH(true)"
               >
                 {{ busy === 'ssh' ? '处理中…' : tenant.ssh_enabled ? '关闭 SSH' : '开启 SSH' }}

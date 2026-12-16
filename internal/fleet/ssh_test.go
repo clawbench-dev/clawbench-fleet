@@ -454,6 +454,36 @@ func TestRestoreTenantFailsWhenSSHSetupFails(t *testing.T) {
 	}
 }
 
+// TestSetTenantSSHRefusesRoot: root owns the machine, so the platform must not
+// touch its shell. Enabling would hand out a root SSH login; disabling would
+// rewrite root's shell and lock its password. Both directions are refused, and
+// nothing is changed on the account.
+func TestSetTenantSSHRefusesRoot(t *testing.T) {
+	svc, rec := newSSHTestService(t)
+	ctx := context.Background()
+	tenant := &domain.Tenant{
+		Username: "root", DisplayName: "root", Port: svc.Cfg.Clawbench.PortStart,
+		Status: domain.StatusRunning, UnitName: svc.Cfg.UnitName("root"),
+	}
+	if err := svc.Store.CreateTenant(tenant); err != nil {
+		t.Fatal(err)
+	}
+	for _, enabled := range []bool{true, false} {
+		if _, _, sshErr := svc.SetTenantSSH(ctx, tenant.ID, enabled, AuditContext{Actor: "tester"}); sshErr == nil {
+			t.Fatalf("changing root SSH to %v must be refused", enabled)
+		}
+	}
+	if got, ok := rec.shells["root"]; ok {
+		t.Fatalf("root shell was changed to %q", got)
+	}
+	if _, ok := rec.passwords["root"]; ok {
+		t.Fatal("root password was changed")
+	}
+	if rec.locked["root"] {
+		t.Fatal("root password was locked")
+	}
+}
+
 // TestSetTenantSSHRejectsHalfBuiltTenant covers the window where a tenant row
 // exists but the account is still being created (or torn down). Changing SSH
 // then would race useradd/usermod, so the call has to be refused.

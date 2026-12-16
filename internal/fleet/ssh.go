@@ -35,6 +35,14 @@ func (s *Service) SetTenantSSH(ctx context.Context, id int64, enabled bool, ac A
 	}
 	unlock := s.lockTenant(t.Username)
 	defer unlock()
+	// root owns the machine, so the platform never hands it a login shell. It
+	// is blocked in both directions: enabling would open an SSH login for the
+	// system account, and disabling would rewrite root's shell and lock its
+	// password. Adopted accounts start with SSH off, so there is nothing to
+	// turn off here either.
+	if domain.ProtectedUsername(t.Username) {
+		return nil, "", errors.New("root 是系统账号，平台不修改它的 SSH 设置，请在服务器上手动处理")
+	}
 	switch t.Status {
 	case domain.StatusCreating, domain.StatusDeleting:
 		return nil, "", errors.New("实例正在创建或删除，请稍后再改 SSH")
