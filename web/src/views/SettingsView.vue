@@ -35,6 +35,9 @@ const npmAutoFrequency = computed({
     if (settings.value) settings.value.npm_auto_weekly = v === 'weekly'
   },
 })
+// npmAutoOn drives the frequency/time inputs: either switch makes the schedule
+// run, because an automatic upgrade has to download the release first.
+const npmAutoOn = computed(() => !!settings.value?.npm_auto_enabled || !!settings.value?.npm_auto_apply)
 const pwd = ref({ current_password: '', new_password: '', confirm: '' })
 const pwdSaving = ref(false)
 
@@ -418,8 +421,8 @@ async function changePassword() {
       <div class="card">
         <div class="card-header">
           <div>
-            <div class="card-title">自动拉取新版本</div>
-            <div class="card-sub">只把新版本下载到本机，不会动任何实例</div>
+            <div class="card-title">自动升级</div>
+            <div class="card-sub">定时从 npm 拉新版本；开自动升级才会动实例</div>
           </div>
         </div>
         <div class="stack">
@@ -427,21 +430,30 @@ async function changePassword() {
             <input v-model="settings.npm_auto_enabled" class="checkbox" type="checkbox" />
             定时从 npm 检查并下载新版本
           </label>
+          <label class="row small">
+            <input v-model="settings.npm_auto_apply" class="checkbox" type="checkbox" />
+            下载完自动升级：先试点一个实例，通过后升级全部，失败自动回退
+          </label>
           <div class="form-grid">
             <div class="field">
               <label>检查频率</label>
-              <select v-model="npmAutoFrequency" class="select" :disabled="!settings.npm_auto_enabled">
+              <select v-model="npmAutoFrequency" class="select" :disabled="!npmAutoOn">
                 <option value="daily">每天</option>
                 <option value="weekly">每周一次（周日）</option>
               </select>
             </div>
             <div class="field">
               <label>检查时间（0-23 点）</label>
-              <input v-model.number="settings.npm_auto_hour" class="input mono" type="number" min="0" max="23" :disabled="!settings.npm_auto_enabled" />
+              <input v-model.number="settings.npm_auto_hour" class="input mono" type="number" min="0" max="23" :disabled="!npmAutoOn" />
             </div>
           </div>
           <div class="small muted-2">
-            下载好的版本会出现在「升级」页，试点和批量升级仍然要你自己点。
+            <template v-if="settings.npm_auto_apply">
+              升级前会先升级一个运行中的实例做试点，健康检查通过后再升级其余实例；试点或批量任一步失败都会切回旧版本，并记住这个版本不再自动重试。
+            </template>
+            <template v-else>
+              下载好的版本会出现在「升级」页，试点和批量升级仍然要你自己点。
+            </template>
           </div>
         </div>
       </div>

@@ -179,6 +179,7 @@ export interface Settings {
   npm_auto_enabled: boolean
   npm_auto_weekly: boolean
   npm_auto_hour: number
+  npm_auto_apply: boolean
   trash_retention_days: number
   audit_retention_days: number
   allow_port_forward: boolean

@@ -180,6 +180,17 @@ func (s *Service) setCurrentSymlink(version string) error {
 // Pilot restarts one tenant on a new version and rolls the symlink back if it
 // does not come up. Nothing else is touched.
 func (s *Service) Pilot(ctx context.Context, version string, tenantID int64, ac AuditContext) (*domain.Tenant, error) {
+	if err := s.beginUpgrade(); err != nil {
+		return nil, err
+	}
+	defer s.endUpgrade()
+	return s.pilotLocked(ctx, version, tenantID, ac)
+}
+
+// pilotLocked is Pilot without taking the upgrade lock: the automatic rollout
+// holds it across the pilot and the batch that follows, so a manual upgrade
+// cannot slip in between the two steps.
+func (s *Service) pilotLocked(ctx context.Context, version string, tenantID int64, ac AuditContext) (*domain.Tenant, error) {
 	t, getErr := s.tenantByID(tenantID)
 	if getErr != nil {
 		return nil, getErr
@@ -187,10 +198,6 @@ func (s *Service) Pilot(ctx context.Context, version string, tenantID int64, ac 
 	if t.Status != domain.StatusRunning {
 		return nil, errors.New("试点租户必须处于运行中状态")
 	}
-	if err := s.beginUpgrade(); err != nil {
-		return nil, err
-	}
-	defer s.endUpgrade()
 	unlock := s.lockTenant(t.Username)
 	defer unlock()
 	if err := s.acquire(ctx); err != nil {
@@ -247,8 +254,26 @@ func (s *Service) ApplyUpgrade(ctx context.Context, version string, ac AuditCont
 			s.endUpgrade()
 		}
 	}()
+	job, run, err := s.prepareUpgrade(version, ac)
+	if err != nil {
+		return nil, err
+	}
+	go func() {
+		defer s.endUpgrade()
+		run()
+	}()
+	release = false
+	return job, nil
+}
+
+// prepareUpgrade creates the batch job for a version and returns the job
+// together with the function that runs it. It neither takes nor releases the
+// upgrade lock: the manual apply runs the job in the background, while the
+// automatic rollout pilots first and runs the job inline, keeping the lock
+// across both steps.
+func (s *Service) prepareUpgrade(version string, ac AuditContext) (*domain.Job, func(), error) {
 	if _, err := s.Store.GetVersion(version); err != nil {
-		return nil, fmt.Errorf("版本 %s 不存在", version)
+		return nil, nil, fmt.Errorf("版本 %s 不存在", version)
 	}
 	current, _ := s.Store.CurrentVersion()
 	oldVersion := ""
@@ -265,31 +290,31 @@ func (s *Service) ApplyUpgrade(ctx context.Context, version string, ac AuditCont
 	}
 	tenants, err := s.Store.ListTenantsByStatus(domain.StatusRunning)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if len(tenants) == 0 {
-		return nil, errors.New("没有正在运行的租户可以升级")
+		return nil, nil, errors.New("没有正在运行的租户可以升级")
 	}
 	payload, _ := json.Marshal(map[string]any{fieldVersion: version, "previous": oldVersion})
 	job, err := s.Store.CreateJob("upgrade", string(payload), len(tenants))
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	itemIDs := make([]int64, len(tenants))
 	for i, t := range tenants {
 		itemIDs[i], _ = s.Store.AddJobItem(job.ID, t.ID, t.Username)
 	}
+	// The symlink has to point at the new version before anything restarts:
+	// the pilot already did this on the automatic path, so this is a no-op
+	// there and the only place it happens on the manual path.
 	if current == nil || current.Version != version {
 		if err := s.SetCurrentVersion(version); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
-	go func() {
-		defer s.endUpgrade()
+	return job, func() {
 		s.runUpgrade(job.ID, version, oldVersion, tenants, itemIDs, ac, "upgrade.apply")
-	}()
-	release = false
-	return job, nil
+	}, nil
 }
 
 func (s *Service) runUpgrade(jobID int64, version, oldVersion string, tenants []domain.Tenant, itemIDs []int64, ac AuditContext, auditAction string) {
@@ -328,16 +353,7 @@ func (s *Service) runUpgrade(jobID int64, version, oldVersion string, tenants []
 
 	if failed > 0 {
 		if oldVersion != "" {
-			_ = s.SetCurrentVersion(oldVersion)
-			// Roll back every tenant, not only the ones whose health check
-			// passed. A tenant that was restarted but did not answer within
-			// the timeout is already running the new binary, and the health
-			// loop will soon report it as such. Skipping it here leaves the
-			// fleet on the new version while the version marker says old, so
-			// the upgrade page keeps showing the old version.
-			for _, t := range tenants {
-				_ = s.restartForVersion(context.Background(), t, oldVersion)
-			}
+			s.rollbackFleet(oldVersion, tenants)
 		}
 		result, _ := json.Marshal(map[string]any{"failed": failed, "rolled_back_to": oldVersion})
 		_ = s.Store.FinishJob(jobID, domain.JobFailed, string(result))
@@ -347,6 +363,20 @@ func (s *Service) runUpgrade(jobID int64, version, oldVersion string, tenants []
 	result, _ := json.Marshal(map[string]any{"upgraded": len(tenants), fieldVersion: version})
 	_ = s.Store.FinishJob(jobID, domain.JobSucceeded, string(result))
 	s.Audit(ac, auditAction, nil, map[string]any{"version": version, "upgraded": len(tenants)}, nil)
+}
+
+// rollbackFleet puts the fleet back on oldVersion: the version marker first,
+// then every tenant restarted on it. All tenants are restarted, not only the
+// ones whose health check passed. A tenant that was restarted but did not
+// answer within the timeout is already running the new binary, and the health
+// loop will soon report it as such. Skipping it here leaves the fleet on the
+// new version while the version marker says old, so the upgrade page keeps
+// showing the old version.
+func (s *Service) rollbackFleet(oldVersion string, tenants []domain.Tenant) {
+	_ = s.SetCurrentVersion(oldVersion)
+	for _, t := range tenants {
+		_ = s.restartForVersion(context.Background(), t, oldVersion)
+	}
 }
 
 func (s *Service) restartForVersion(ctx context.Context, t domain.Tenant, version string) error {

@@ -331,10 +331,38 @@ func (s *Service) dailyLoop(ctx context.Context) {
 		if s.shouldRun("artifacts", 6) {
 			s.cleanupArtifacts()
 		}
-		if st := s.Settings(); st.NpmAutoEnabled && s.npmAutoDue(st, time.Now()) {
-			go s.runNpmAutoCheck(ctx)
+		if st := s.Settings(); s.npmScheduleDue(st, time.Now()) {
+			go s.runNpmAutoSchedule(ctx)
 		}
 	}
+}
+
+// npmScheduleDue is the gate in front of the scheduled npm work. The download
+// switch and the automatic-rollout switch share one schedule: a rollout with
+// nothing downloaded has nothing to roll out, so turning on either one runs
+// both halves (each half still checks its own switch).
+func (s *Service) npmScheduleDue(st domain.Settings, now time.Time) bool {
+	if !st.NpmAutoEnabled && !st.NpmAutoApply {
+		return false
+	}
+	return s.npmAutoDue(st, now)
+}
+
+// runNpmAutoSchedule downloads the new versions and, when the operator asked
+// for automatic rollouts, upgrades the instances right after. The two steps run
+// in order in one goroutine: an upgrade that started before the download
+// finished would see an empty library and skip a release.
+func (s *Service) runNpmAutoSchedule(ctx context.Context) {
+	// Either switch implies the download: a rollout needs the version in the
+	// library first, so turning on automatic upgrades alone still has to pull
+	// the release.
+	s.runNpmAutoCheck(ctx)
+	if !s.Settings().NpmAutoApply {
+		return
+	}
+	upgradeCtx, cancel := context.WithTimeout(ctx, autoUpgradeTimeout)
+	defer cancel()
+	s.runAutoUpgrade(upgradeCtx)
 }
 
 // runNpmAutoCheck is the scheduled wrapper around RunNpmAutoCheck. Once it has

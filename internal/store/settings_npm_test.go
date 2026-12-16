@@ -18,6 +18,7 @@ func TestNpmScheduleSettingsPersist(t *testing.T) {
 		NpmAutoEnabled: true,
 		NpmAutoWeekly:  true,
 		NpmAutoHour:    3,
+		NpmAutoApply:   true,
 	}
 	if err := st.SaveSettings(want); err != nil {
 		t.Fatal(err)
@@ -26,7 +27,7 @@ func TestNpmScheduleSettingsPersist(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !got.NpmAutoEnabled || !got.NpmAutoWeekly || got.NpmAutoHour != 3 {
+	if !got.NpmAutoEnabled || !got.NpmAutoWeekly || got.NpmAutoHour != 3 || !got.NpmAutoApply {
 		t.Fatalf("npm schedule = %+v, want the saved values", got)
 	}
 
@@ -40,7 +41,7 @@ func TestNpmScheduleSettingsPersist(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.NpmAutoEnabled || got.NpmAutoWeekly || got.NpmAutoHour != 4 {
+	if got.NpmAutoEnabled || got.NpmAutoWeekly || got.NpmAutoHour != 4 || got.NpmAutoApply {
 		t.Fatalf("old row = %+v, want the passed-in defaults", got)
 	}
 }

@@ -307,6 +307,29 @@ func (s *Store) SaveSettings(v domain.Settings) error {
 	return err
 }
 
+// GetSettingValue reads one bookkeeping value from the settings table. An
+// empty string means the row does not exist yet.
+func (s *Store) GetSettingValue(key string) (string, error) {
+	var value string
+	err := s.db.QueryRow(`SELECT value FROM settings WHERE key=?`, key).Scan(&value)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return value, err
+}
+
+// SetSettingValue writes one bookkeeping value. An empty value deletes the row,
+// which is how a "nothing recorded" state is represented.
+func (s *Store) SetSettingValue(key, value string) error {
+	if value == "" {
+		_, err := s.db.Exec(`DELETE FROM settings WHERE key=?`, key)
+		return err
+	}
+	_, err := s.db.Exec(`INSERT INTO settings(key, value) VALUES(?, ?)
+		ON CONFLICT(key) DO UPDATE SET value=excluded.value`, key, value)
+	return err
+}
+
 // LoadTenantConfig returns the unified config entries pushed to instances. It
 // lives in its own settings row because it is a list: keeping it inside the
 // scalar Settings value would make Settings non-comparable for no reason.

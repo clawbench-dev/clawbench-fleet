@@ -45,4 +45,8 @@ const (
 	// npmAutoTimeout bounds one scheduled check. Downloading a release over a
 	// slow link is the slowest step and npm has no timeout of its own.
 	npmAutoTimeout = 30 * time.Minute
+	// autoUpgradeTimeout bounds one scheduled automatic rollout. Every tenant
+	// gets its own 60s health check and at most four restart at a time, so a
+	// large fleet needs more than the download does.
+	autoUpgradeTimeout = 2 * time.Hour
 )

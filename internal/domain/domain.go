@@ -179,7 +179,13 @@ type Settings struct {
 	// NpmAutoWeekly runs the check once a week instead of every day.
 	NpmAutoWeekly bool `json:"npm_auto_weekly"`
 	// NpmAutoHour is the hour of the day (0-23) the check runs at.
-	NpmAutoHour      int    `json:"npm_auto_hour"`
+	NpmAutoHour int `json:"npm_auto_hour"`
+	// NpmAutoApply rolls a newly downloaded version out on its own: pilot one
+	// running instance first, then upgrade the rest, and roll back when
+	// either step fails. It reuses the same pilot/apply/rollback steps the
+	// upgrade page uses. Off by default: downloading is harmless, restarting
+	// every instance is not.
+	NpmAutoApply     bool   `json:"npm_auto_apply"`
 	TrashRetention   int    `json:"trash_retention_days"`
 	AuditRetention   int    `json:"audit_retention_days"`
 	AllowPortForward bool   `json:"allow_port_forward"`

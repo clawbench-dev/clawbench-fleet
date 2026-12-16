@@ -19,8 +19,9 @@ func TestSettingsRoundTripsNpmSchedule(t *testing.T) {
 	if status := c.json(http.MethodGet, "/api/settings", nil, &got); status != http.StatusOK {
 		t.Fatalf("get settings = %d", status)
 	}
-	// Defaults are off; an unconfigured platform must not start downloading.
-	if got.Settings.NpmAutoEnabled || got.Settings.NpmAutoWeekly {
+	// Defaults are off; an unconfigured platform must not start downloading,
+	// and must certainly not start restarting instances on its own.
+	if got.Settings.NpmAutoEnabled || got.Settings.NpmAutoWeekly || got.Settings.NpmAutoApply {
 		t.Fatalf("npm schedule should default to off: %+v", got.Settings)
 	}
 
@@ -28,6 +29,7 @@ func TestSettingsRoundTripsNpmSchedule(t *testing.T) {
 	next.NpmAutoEnabled = true
 	next.NpmAutoWeekly = true
 	next.NpmAutoHour = 3
+	next.NpmAutoApply = true
 	if status := c.json(http.MethodPatch, "/api/settings", next, nil); status != http.StatusOK {
 		t.Fatalf("update settings = %d", status)
 	}
@@ -40,6 +42,9 @@ func TestSettingsRoundTripsNpmSchedule(t *testing.T) {
 	}
 	if !after.Settings.NpmAutoEnabled || !after.Settings.NpmAutoWeekly || after.Settings.NpmAutoHour != 3 {
 		t.Fatalf("npm schedule did not persist: %+v", after.Settings)
+	}
+	if !after.Settings.NpmAutoApply {
+		t.Fatalf("the automatic rollout switch did not persist: %+v", after.Settings)
 	}
 }
 
