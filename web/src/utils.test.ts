@@ -46,6 +46,8 @@ describe('labels', () => {
   it('maps action labels', () => {
     expect(actionLabel('tenant.restart')).toBe('重启')
     expect(actionLabel('backup.download')).toBe('下载备份')
+    expect(actionLabel('tenant.ssh')).toBe('SSH 开关')
+    expect(actionLabel('tenant.sudo')).toBe('提权开关')
     expect(actionLabel('unknown.action')).toBe('unknown.action')
   })
   it('shortens sha256', () => {

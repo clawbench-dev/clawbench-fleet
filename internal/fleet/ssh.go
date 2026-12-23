@@ -109,15 +109,70 @@ func (s *Service) enableTenantSSH(ctx context.Context, t *domain.Tenant, ac Audi
 	return t, password, nil
 }
 
+// SetTenantSudo lifts or restores the platform's own block on escalation for
+// one tenant. It does not grant anything: an account that is in the sudo group
+// already has the rights. What stops it from using them is the systemd unit's
+// NoNewPrivileges=true line, and that is the only thing this switch changes.
+func (s *Service) SetTenantSudo(ctx context.Context, id int64, enabled bool, ac AuditContext) (*domain.Tenant, error) {
+	t, err := s.tenantByID(id)
+	if err != nil {
+		return nil, err
+	}
+	unlock := s.lockTenant(t.Username)
+	defer unlock()
+	if domain.ProtectedUsername(t.Username) {
+		return nil, errors.New("root 是系统账号，它本来就能做任何事，不需要这个开关")
+	}
+	if t.Status == domain.StatusTrashed {
+		return nil, errors.New("回收站里的租户不能修改提权设置，请先恢复")
+	}
+	if enabled == t.SudoEnabled {
+		return t, nil
+	}
+	if acquireErr := s.acquire(ctx); acquireErr != nil {
+		return nil, acquireErr
+	}
+	defer s.release()
+
+	t.SudoEnabled = enabled
+	if err := s.writeUnit(ctx, t); err != nil {
+		t.SudoEnabled = !enabled
+		return nil, fmt.Errorf("重写 systemd 单元失败：%w", err)
+	}
+	if err := s.reloadUnits(ctx); err != nil {
+		t.SudoEnabled = !enabled
+		return nil, fmt.Errorf("systemd 重载失败：%w", err)
+	}
+	// A running instance keeps the old unit until it is restarted.
+	if t.Status == domain.StatusRunning {
+		if err := s.restartForAccountChange(ctx, t, "tenant.sudo", "修改提权设置后", ac); err != nil {
+			return t, err
+		}
+	}
+	if err := s.Store.UpdateTenant(t); err != nil {
+		return t, err
+	}
+	s.Audit(ac, "tenant.sudo", t, map[string]any{"enabled": enabled}, nil)
+	return t, nil
+}
+
 // restartForSSH restarts a running instance so the new password takes effect,
 // and records the failure on the tenant when it does not come back.
 func (s *Service) restartForSSH(ctx context.Context, t *domain.Tenant, ac AuditContext) error {
+	return s.restartForAccountChange(ctx, t, "tenant.ssh", "开启 SSH 后", ac)
+}
+
+// restartForAccountChange restarts a running instance after an account or unit
+// change, and marks the tenant as errored when it does not come back up. The
+// audit action and the message prefix come from the caller so the record says
+// which change caused the restart.
+func (s *Service) restartForAccountChange(ctx context.Context, t *domain.Tenant, auditAction, prefix string, ac AuditContext) error {
 	if err := s.Sys.Restart(ctx, t.UnitName); err != nil {
-		return s.failTenant(t, "tenant.ssh", "开启 SSH 后重启失败", err, ac)
+		return s.failTenant(t, auditAction, prefix+"重启失败", err, ac)
 	}
 	info, err := s.waitHealthy(ctx, t.Port, "", 45*time.Second)
 	if err != nil {
-		return s.failTenant(t, "tenant.ssh", "开启 SSH 后健康检查失败", err, ac)
+		return s.failTenant(t, auditAction, prefix+"健康检查失败", err, ac)
 	}
 	t.Version = info.Version
 	t.Status = domain.StatusRunning

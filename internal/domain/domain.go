@@ -34,8 +34,13 @@ type Tenant struct {
 	// password. The password itself is never stored here: only the Linux
 	// password hash exists, and the plaintext is shown once at creation or
 	// reset.
-	SSHEnabled bool  `json:"ssh_enabled"`
-	DiskBytes  int64 `json:"disk_bytes"`
+	SSHEnabled bool `json:"ssh_enabled"`
+	// SudoEnabled says whether the instance is allowed to keep the account's
+	// own sudo rights. The unit normally carries NoNewPrivileges=true, which
+	// stops sudo from working at all; an account that is already in the sudo
+	// group only needs that line dropped.
+	SudoEnabled bool  `json:"sudo_enabled"`
+	DiskBytes   int64 `json:"disk_bytes"`
 	// DiskQuotaGB is the hard limit for the home directory. Zero means no
 	// limit. Going over it stops the instance and suspends SSH access.
 	DiskQuotaGB  int    `json:"disk_quota_gb"`

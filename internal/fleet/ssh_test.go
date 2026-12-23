@@ -504,3 +504,216 @@ func TestSetTenantSSHRejectsHalfBuiltTenant(t *testing.T) {
 		}
 	}
 }
+
+// TestSetTenantSudoDropsUnitGuard: the switch does one thing — it drops
+// NoNewPrivileges=true from the instance's unit so an account that already has
+// sudo rights can use them. Nothing is granted on the machine itself.
+func TestSetTenantSudoDropsUnitGuard(t *testing.T) {
+	svc, _ := newSSHTestService(t)
+	ctx := context.Background()
+	ac := AuditContext{Actor: "tester"}
+	tenant, _, err := svc.CreateTenant(ctx, CreateTenantInput{Username: "sudook"}, ac)
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	unitPath := svc.Cfg.UnitPath("sudook")
+	before, err := os.ReadFile(unitPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(before), "NoNewPrivileges=true") {
+		t.Fatalf("unit must keep NoNewPrivileges by default:\n%s", before)
+	}
+
+	allowed, err := svc.SetTenantSudo(ctx, tenant.ID, true, ac)
+	if err != nil {
+		t.Fatalf("allow: %v", err)
+	}
+	if !allowed.SudoEnabled {
+		t.Fatalf("tenant = %+v", allowed)
+	}
+	after, err := os.ReadFile(unitPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(after), "NoNewPrivileges") {
+		t.Fatalf("unit must drop NoNewPrivileges while escalation is allowed:\n%s", after)
+	}
+	stored, err := svc.GetTenant(tenant.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !stored.SudoEnabled {
+		t.Fatal("sudo_enabled was not persisted")
+	}
+
+	blocked, err := svc.SetTenantSudo(ctx, tenant.ID, false, ac)
+	if err != nil {
+		t.Fatalf("block: %v", err)
+	}
+	if blocked.SudoEnabled {
+		t.Fatalf("tenant = %+v", blocked)
+	}
+	restored, err := os.ReadFile(unitPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(restored), "NoNewPrivileges=true") {
+		t.Fatalf("unit must restore NoNewPrivileges:\n%s", restored)
+	}
+	// Setting the same value again is a no-op, not an error.
+	if again, err := svc.SetTenantSudo(ctx, tenant.ID, false, ac); err != nil || again.SudoEnabled {
+		t.Fatalf("second block = %+v %v", again, err)
+	}
+}
+
+// TestSetTenantSudoWorksWithoutSSH: escalation is about the sudo group, not
+// about SSH, so the switch must not depend on the shell being open.
+func TestSetTenantSudoWorksWithoutSSH(t *testing.T) {
+	svc, _ := newSSHTestService(t)
+	ctx := context.Background()
+	tenant, _, err := svc.CreateTenant(ctx, CreateTenantInput{
+		Username: "sudonossh", SSHEnabled: boolPtr(false),
+	}, AuditContext{})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	allowed, err := svc.SetTenantSudo(ctx, tenant.ID, true, AuditContext{Actor: "tester"})
+	if err != nil {
+		t.Fatalf("allow without SSH: %v", err)
+	}
+	if !allowed.SudoEnabled {
+		t.Fatalf("tenant = %+v", allowed)
+	}
+}
+
+// TestSetTenantSudoRefusesRoot: root already is root and its unit is not the
+// platform's to loosen.
+func TestSetTenantSudoRefusesRoot(t *testing.T) {
+	svc, _ := newSSHTestService(t)
+	tenant := &domain.Tenant{
+		Username: "root", DisplayName: "root", Port: svc.Cfg.Clawbench.PortStart,
+		Status: domain.StatusRunning, UnitName: svc.Cfg.UnitName("root"),
+	}
+	if err := svc.Store.CreateTenant(tenant); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SetTenantSudo(context.Background(), tenant.ID, true, AuditContext{Actor: "tester"}); err == nil {
+		t.Fatal("changing sudo for root must be refused")
+	}
+}
+
+func TestSetTenantSudoRejectsTrashedTenant(t *testing.T) {
+	svc, _ := newSSHTestService(t)
+	ctx := context.Background()
+	tenant, _, err := svc.CreateTenant(ctx, CreateTenantInput{Username: "sudotrash"}, AuditContext{})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if _, err := svc.DeleteTenant(ctx, tenant.ID, "sudotrash", AuditContext{}); err != nil {
+		t.Fatalf("delete: %v", err)
+	}
+	if _, err := svc.SetTenantSudo(ctx, tenant.ID, true, AuditContext{}); err == nil {
+		t.Fatal("changing sudo on a trashed tenant should fail")
+	}
+}
+
+func TestSetTenantSudoMissingTenant(t *testing.T) {
+	svc, _ := newSSHTestService(t)
+	if _, err := svc.SetTenantSudo(context.Background(), 999999, true, AuditContext{}); err == nil {
+		t.Fatal("a missing tenant must be reported")
+	}
+}
+
+// TestSetTenantSudoReportsFailures: when the unit cannot be rewritten the flag
+// must not stick, otherwise the page would claim something that is not true.
+func TestSetTenantSudoReportsFailures(t *testing.T) {
+	svc, rec := newSSHTestService(t)
+	ctx := context.Background()
+	tenant, _, err := svc.CreateTenant(ctx, CreateTenantInput{Username: "sudofail"}, AuditContext{})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	rec.restartErr = errors.New("systemctl: boom")
+	updated, err := svc.SetTenantSudo(ctx, tenant.ID, true, AuditContext{})
+	if err == nil {
+		t.Fatal("a failed restart must be reported")
+	}
+	if updated == nil || updated.Status != domain.StatusError {
+		t.Fatalf("tenant after failed restart = %+v", updated)
+	}
+	rec.restartErr = nil
+
+	hooked := hookSystem{writeUnitErr: errors.New("write unit: boom")}
+	svc.Sys = hooked.with(svc.Sys)
+	if _, err := svc.SetTenantSudo(ctx, tenant.ID, false, AuditContext{}); err == nil {
+		t.Fatal("a failed unit rewrite must be reported")
+	}
+	stored, err := svc.GetTenant(tenant.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !stored.SudoEnabled {
+		t.Fatal("the flag must stay as it was after a failed rewrite")
+	}
+}
+
+// TestSetTenantSudoReportsReloadFailure: the unit file is written but systemd
+// was not reloaded, so the flag must not stick and the caller has to know.
+func TestSetTenantSudoReportsReloadFailure(t *testing.T) {
+	svc, _ := newSSHTestService(t)
+	ctx := context.Background()
+	tenant, _, err := svc.CreateTenant(ctx, CreateTenantInput{Username: "sudoreload"}, AuditContext{})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	hooked := hookSystem{reloadErr: errors.New("daemon-reload: boom")}
+	svc.Sys = hooked.with(svc.Sys)
+	if _, err := svc.SetTenantSudo(ctx, tenant.ID, true, AuditContext{}); err == nil || !strings.Contains(err.Error(), "systemd 重载失败") {
+		t.Fatalf("reload failure = %v", err)
+	}
+	stored, err := svc.GetTenant(tenant.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.SudoEnabled {
+		t.Fatal("the flag must stay off when the reload failed")
+	}
+}
+
+// TestSetTenantSudoReportsStoreFailure: the unit is already rewritten, so the
+// record failure has to surface instead of being swallowed.
+func TestSetTenantSudoReportsStoreFailure(t *testing.T) {
+	svc, _ := newSSHTestService(t)
+	ctx := context.Background()
+	tenant, _, err := svc.CreateTenant(ctx, CreateTenantInput{Username: "sudostore"}, AuditContext{})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	if err := svc.Store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.SetTenantSudo(ctx, tenant.ID, true, AuditContext{}); err == nil {
+		t.Fatal("a closed store must fail the save")
+	}
+}
+
+// TestSetTenantSudoHealthCheckFailure: the instance did not answer after the
+// restart, so the tenant is marked as errored rather than left looking healthy.
+func TestSetTenantSudoHealthCheckFailure(t *testing.T) {
+	svc, _ := newSSHTestService(t)
+	ctx := context.Background()
+	tenant, _, err := svc.CreateTenant(ctx, CreateTenantInput{Username: "sudohealth"}, AuditContext{})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	hooked := hookSystem{silentRestart: true}
+	svc.Sys = hooked.with(svc.Sys)
+	updated, err := svc.SetTenantSudo(ctx, tenant.ID, true, AuditContext{})
+	if err == nil || !strings.Contains(err.Error(), "健康检查失败") {
+		t.Fatalf("health failure = %v", err)
+	}
+	if updated == nil || updated.Status != domain.StatusError {
+		t.Fatalf("tenant after failed health check = %+v", updated)
+	}
+}

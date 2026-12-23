@@ -58,7 +58,7 @@
 - 拿到管理员给的地址（例如 `http://10.0.0.5:21001`）和初始密码。
 - 直接在浏览器打开自己的 Clawbench，登录后使用。
 - 员工可以在自己的实例里改密码、配模型、装 Skill、跑终端。
-- 开了 SSH 的租户可以用同一个密码 `ssh 用户名@服务器` 登录；密码只在创建、重置或重新开启 SSH 时显示一次。员工仍然**不能** sudo。
+- 开了 SSH 的租户可以用同一个密码 `ssh 用户名@服务器` 登录；密码只在创建、重置或重新开启 SSH 时显示一次。默认**不能** sudo（实例单元带 `NoNewPrivileges=true`）；管理员可以在租户详情页单独打开「允许提权」，只去掉这一行限制，账号原本的 sudo 权限随即可用。
 - 平台不修改 sshd 配置：服务器要求密钥登录或关闭密码登录时，以服务器策略为准。
 
 ### 3.3 安全边界（必须说清楚）
@@ -627,6 +627,8 @@ WantedBy=multi-user.target
 
 说明：
 
+- `NoNewPrivileges=true` 只在租户没开「允许提权」时写入。打开提权会去掉这一行并重启实例，账号自己的 sudo 权限才能用。
+
 - 不传 `--managed`，员工可以在实例里自己重启；systemd 的 `Restart=always` 会把它重新拉起来。实例内升级会因为程序目录不可写而直接报错，版本升级统一走平台的升级中心。
 - `--port` 覆盖配置文件里的端口，员工改配置也改不了对外端口。
 - 不设置 `PrivateTmp`、`ProtectHome` 等会影响终端和工具运行的选项。
@@ -700,6 +702,7 @@ WantedBy=multi-user.target
 | POST | `/api/tenants/{id}/restart` | 重启 |
 | POST | `/api/tenants/{id}/reset-password` | 重置密码，返回一次性新密码 |
 | POST | `/api/tenants/{id}/ssh` | 开/关该租户的 SSH，body：`{enabled}` |
+| POST | `/api/tenants/{id}/sudo` | 允许/禁止该租户提权，body：`{enabled}`；只是去掉或加回单元里的 `NoNewPrivileges=true` |
 | GET | `/api/ssh/status` | 本机 sshd 是否安装、运行、允许密码登录 |
 | GET | `/api/tenants/{id}/logs` | 日志，`lines` 参数 |
 | GET | `/api/tenants/{id}/metrics` | CPU/内存/进程数/磁盘缓存 |
@@ -989,7 +992,7 @@ tls:
 ### 13.5 租户隔离
 
 - 每个租户一个 Linux 用户，家目录 0700。
-- systemd 单元用 `User=` 降权，`NoNewPrivileges=true`。
+- systemd 单元用 `User=` 降权，默认 `NoNewPrivileges=true`（打开「允许提权」的租户会去掉这一行，见 3.3）。
 - CPU、内存、进程数用 cgroup 限制。
 - 不做网络隔离；租户之间可以互相访问端口，但需要密码。
 - 再次强调：这是防误操作和资源抢占，不是防恶意租户。
@@ -1108,7 +1111,7 @@ tls:
 - [ ] 升级试点失败能自动回滚。
 - [ ] 批量升级中途失败能停止并回滚。
 - [ ] 审计能看到所有写操作，且没有密码/密钥。
-- [ ] 开了 SSH 的租户能用网页同一个密码 SSH 登录，关掉的不能；所有租户都不能 sudo。
+- [ ] 开了 SSH 的租户能用网页同一个密码 SSH 登录，关掉的不能；默认所有租户都不能 sudo，打开「允许提权」的那个账号恢复原本的 sudo 权限。
 
 ---
 

@@ -79,6 +79,8 @@ export function actionLabel(action: string): string {
     'tenant.adopt': '纳入已有实例',
     'tenant.restore': '恢复租户',
     'tenant.purge': '强制删除',
+    'tenant.ssh': 'SSH 开关',
+    'tenant.sudo': '提权开关',
     'backup.create': '创建备份',
     'backup.restore': '恢复备份',
     'backup.delete': '删除备份',

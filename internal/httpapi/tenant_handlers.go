@@ -243,6 +243,32 @@ func (s *Server) handleTenantSSH(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, resp)
 }
 
+func (s *Server) handleTenantSudo(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "bad_id", err.Error())
+		return
+	}
+	var body struct {
+		Enabled bool `json:"enabled"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	t, sudoErr := s.svc.SetTenantSudo(r.Context(), id, body.Enabled, auditCtx(r))
+	if sudoErr != nil {
+		if t == nil {
+			writeServiceErr(w, sudoErr)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			fieldTenant: s.svc.TenantDTOFor(*t, r.Host), fieldWarning: sudoErr.Error(),
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{fieldTenant: s.svc.TenantDTOFor(*t, r.Host)})
+}
+
 func (s *Server) handleRepair(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {

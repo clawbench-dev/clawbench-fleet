@@ -1025,6 +1025,13 @@ func (s *Service) allocateUID(ctx context.Context) (int, error) {
 }
 
 func (s *Service) unitContent(t *domain.Tenant) string {
+	// NoNewPrivileges=true stops sudo from working inside the instance. It is
+	// the only thing that keeps an account with sudo rights from using them,
+	// so it is dropped only when the operator allows escalation for this tenant.
+	noNewPrivileges := "NoNewPrivileges=true\n"
+	if t.SudoEnabled {
+		noNewPrivileges = ""
+	}
 	return fmt.Sprintf(`[Unit]
 Description=Clawbench instance for %s
 After=network-online.target
@@ -1045,14 +1052,13 @@ LimitNOFILE=65536
 CPUQuota=%s
 MemoryMax=%s
 TasksMax=%d
-NoNewPrivileges=true
-
+%s
 [Install]
 WantedBy=multi-user.target
 `,
 		t.Username, t.Username, t.Username, t.HomeDir, t.HomeDir,
 		s.Cfg.Clawbench.InstallDir, t.Port, t.DataDir,
-		t.CPUQuota, t.MemoryMax, t.TasksMax)
+		t.CPUQuota, t.MemoryMax, t.TasksMax, noNewPrivileges)
 }
 
 func (s *Service) writeUnit(ctx context.Context, t *domain.Tenant) error {

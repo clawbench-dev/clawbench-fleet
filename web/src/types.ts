@@ -31,6 +31,7 @@ export interface Tenant {
   unit_name: string
   notes: string
   ssh_enabled: boolean
+  sudo_enabled: boolean
   disk_bytes: number
   disk_quota_gb: number
   disk_checked_at: string

@@ -79,6 +79,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/tenants/{id}/restart", s.protected(s.handleRestart))
 	s.mux.HandleFunc("POST /api/tenants/{id}/reset-password", s.protected(s.handleResetPassword))
 	s.mux.HandleFunc("POST /api/tenants/{id}/ssh", s.protected(s.handleTenantSSH))
+	s.mux.HandleFunc("POST /api/tenants/{id}/sudo", s.protected(s.handleTenantSudo))
 	s.mux.HandleFunc("GET /api/ssh/status", s.protected(s.handleSSHStatus))
 	s.mux.HandleFunc("GET /api/tenants/{id}/metrics/history", s.protected(s.handleMetricHistory))
 	s.mux.HandleFunc("POST /api/tenants/{id}/repair", s.protected(s.handleRepair))

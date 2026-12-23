@@ -791,3 +791,60 @@ func TestBulkResetPasswordsDownload(t *testing.T) {
 		t.Fatalf("passwords.csv = %d %s", status, body)
 	}
 }
+
+func TestTenantSudoOverHTTP(t *testing.T) {
+	c, _ := newTestClient(t)
+	created := createTenant(t, c, "sudousr")
+	id := tenantID(t, created)
+	waitForStatus(t, c, id)
+
+	for _, want := range []bool{true, false} {
+		var out struct {
+			Tenant struct {
+				SudoEnabled bool `json:"sudo_enabled"`
+			} `json:"tenant"`
+		}
+		if code := c.json(http.MethodPost, "/api/tenants/"+itoa(id)+"/sudo", map[string]any{"enabled": want}, &out); code != http.StatusOK {
+			t.Fatalf("set sudo %v = %d", want, code)
+		}
+		if out.Tenant.SudoEnabled != want {
+			t.Fatalf("sudo_enabled = %v, want %v", out.Tenant.SudoEnabled, want)
+		}
+	}
+}
+
+// TestTenantSudoWarningOverHTTP: the unit is rewritten but the instance did not
+// come back. The reply still carries the tenant plus a warning, so the page can
+// show what is left to fix.
+func TestTenantSudoWarningOverHTTP(t *testing.T) {
+	c, platform := newTestClient(t)
+	created := createTenant(t, c, "sudowarn")
+	id := tenantID(t, created)
+	waitForStatus(t, c, id)
+	platform.Svc.Sys = failingRestart{System: platform.Svc.Sys}
+	var out struct {
+		Tenant struct {
+			SudoEnabled bool `json:"sudo_enabled"`
+		} `json:"tenant"`
+		Warning string `json:"warning"`
+	}
+	if code := c.json(http.MethodPost, "/api/tenants/"+itoa(id)+"/sudo", map[string]any{"enabled": true}, &out); code != http.StatusOK {
+		t.Fatalf("allow sudo = %d", code)
+	}
+	if !out.Tenant.SudoEnabled || out.Warning == "" {
+		t.Fatalf("allow warning payload = %+v", out)
+	}
+}
+
+func TestTenantSudoHandlerErrors(t *testing.T) {
+	c, _ := newTestClient(t)
+	if code := c.json(http.MethodPost, "/api/tenants/not-a-number/sudo", map[string]any{"enabled": true}, nil); code != http.StatusBadRequest {
+		t.Fatalf("bad id = %d", code)
+	}
+	if code := c.json(http.MethodPost, "/api/tenants/999999/sudo", map[string]any{"enabled": true}, nil); code != http.StatusNotFound {
+		t.Fatalf("missing tenant = %d", code)
+	}
+	if code := c.json(http.MethodPost, "/api/tenants/1/sudo", []string{"not-an-object"}, nil); code != http.StatusBadRequest {
+		t.Fatalf("bad body = %d", code)
+	}
+}

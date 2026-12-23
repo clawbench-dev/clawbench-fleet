@@ -59,6 +59,12 @@ const removeBackupTarget = ref<Backup | null>(null)
 const trashed = computed(() => tenant.value?.status === 'trashed')
 const ssh = ref<{ status: SSHStatus; host: string } | null>(null)
 const sshDisableOpen = ref(false)
+const sudoBlockOpen = ref(false)
+const sudoButtonTitle = computed(() => {
+  const t = tenant.value
+  if (!t) return ''
+  return t.protected ? 'root 是系统账号，不需要这个开关' : ''
+})
 const sshCommand = computed(() => {
   if (!tenant.value?.ssh_enabled || !ssh.value) return ''
   const port = ssh.value.status.port || 22
@@ -203,6 +209,8 @@ const busyLabel = computed(() => {
       return '正在修复实例，会重启一次…'
     case 'ssh':
       return '正在修改 SSH 登录…'
+    case 'sudo':
+      return '正在修改提权设置，实例会重启一次…'
     case 'backup':
       return '正在打包数据库和配置…'
     case 'quota':
@@ -260,6 +268,24 @@ async function setSSH(enabled: boolean) {
   } finally {
     busy.value = ''
     sshDisableOpen.value = false
+  }
+}
+
+async function setSudo(enabled: boolean) {
+  busy.value = 'sudo'
+  try {
+    const res = await api.post<{ tenant: Tenant; warning?: string }>(`/tenants/${id.value}/sudo`, {
+      enabled,
+    })
+    tenant.value = res.tenant
+    if (res.warning) toast(res.warning, 'error')
+    else toast(enabled ? '已允许这个账号使用 sudo' : '已恢复默认限制', 'success')
+    load(true)
+  } catch (e) {
+    toast(errorMessage(e, enabled ? '允许提权失败' : '恢复限制失败'), 'error')
+  } finally {
+    busy.value = ''
+    sudoBlockOpen.value = false
   }
 }
 
@@ -782,6 +808,27 @@ function download(backup: Backup) {
               </button>
             </span>
           </div>
+          <div class="detail-item" style="grid-column: span 2">
+            <span class="detail-label">允许提权（sudo）</span>
+            <span class="row" style="gap: 8px; flex-wrap: wrap">
+              <span class="badge" :class="tenant.sudo_enabled ? 'badge-creating' : ''">
+                {{ tenant.sudo_enabled ? '已允许' : '默认限制' }}
+              </span>
+              <button
+                v-if="!trashed"
+                class="btn btn-ghost btn-sm"
+                type="button"
+                :disabled="!!busy || tenant.protected"
+                :title="sudoButtonTitle"
+                @click="tenant.sudo_enabled ? (sudoBlockOpen = true) : setSudo(true)"
+              >
+                {{ busy === 'sudo' ? '处理中…' : tenant.sudo_enabled ? '恢复限制' : '允许提权' }}
+              </button>
+            </span>
+            <span class="detail-label" style="font-weight: 400; margin-top: 4px">
+              平台默认给实例加了“禁止提权”，所以即使账号本来在 sudo 组里也用不了 sudo。允许后会去掉这条限制，实例重启一次。
+            </span>
+          </div>
         </div>
         <div v-if="tenant.ssh_enabled && sshCommand" style="margin-top: 12px">
           <CopyField label="SSH 登录命令" :value="sshCommand" />
@@ -1047,6 +1094,16 @@ function download(backup: Backup) {
       </button>
     </template>
   </Modal>
+
+  <ConfirmDialog
+    :open="sudoBlockOpen"
+    title="恢复默认限制"
+    message="恢复后，实例会重新加上“禁止提权”，这个账号即使本来在 sudo 组里也用不了 sudo。实例会重启一次。"
+    confirm-text="恢复限制"
+    danger
+    @cancel="sudoBlockOpen = false"
+    @confirm="setSudo(false)"
+  />
 
   <ConfirmDialog
     :open="sshDisableOpen"

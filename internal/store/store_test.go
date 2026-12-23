@@ -537,3 +537,30 @@ func TestTenantDiskQuotaRoundTrip(t *testing.T) {
 		t.Fatalf("disk quota after update = %d", again.DiskQuotaGB)
 	}
 }
+
+func TestTenantSudoEnabledRoundTrip(t *testing.T) {
+	st := openTestStore(t)
+	tenant := newTenant("alice", 21000, domain.StatusRunning)
+	tenant.SudoEnabled = true
+	if err := st.CreateTenant(tenant); err != nil {
+		t.Fatal(err)
+	}
+	got, err := st.GetTenant(tenant.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !got.SudoEnabled {
+		t.Fatal("sudo_enabled was not persisted")
+	}
+	got.SudoEnabled = false
+	if err := st.UpdateTenant(got); err != nil {
+		t.Fatal(err)
+	}
+	again, err := st.GetTenant(tenant.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if again.SudoEnabled {
+		t.Fatal("sudo_enabled update was not persisted")
+	}
+}

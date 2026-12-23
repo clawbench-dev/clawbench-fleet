@@ -80,6 +80,7 @@ func (s *Store) migrate() error {
 			unit_name TEXT NOT NULL DEFAULT '',
 			notes TEXT NOT NULL DEFAULT '',
 			ssh_enabled INTEGER NOT NULL DEFAULT 0,
+			sudo_enabled INTEGER NOT NULL DEFAULT 0,
 			disk_bytes INTEGER NOT NULL DEFAULT 0,
 			disk_quota_gb INTEGER NOT NULL DEFAULT 0,
 			disk_checked_at TEXT NOT NULL DEFAULT '',
@@ -241,6 +242,10 @@ func (s *Store) migrate() error {
 	// Existing tenants keep SSH off until an operator turns it on: upgrading
 	// the platform must not silently open a login shell on old accounts.
 	if err := s.addColumnIfMissing("tenants", "ssh_enabled", "INTEGER NOT NULL DEFAULT 0"); err != nil {
+		return fmt.Errorf("migrate: %w", err)
+	}
+	// Existing instances keep the restriction until an operator lifts it.
+	if err := s.addColumnIfMissing("tenants", "sudo_enabled", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
 	// Existing tenants start without a disk limit, the same way they started
