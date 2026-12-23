@@ -114,7 +114,7 @@ async function submitReport() {
       <AlertTriangle :size="22" color="var(--amber)" />
       <div>
         <div class="card-title">这个页面还没有开启</div>
-        <div class="card-sub">请联系管理员，让他到「设置 → 员工自助页」里打开。</div>
+        <div class="card-sub">请联系管理员，让他到「设置 → 对外访问」里打开。</div>
       </div>
     </div>
 

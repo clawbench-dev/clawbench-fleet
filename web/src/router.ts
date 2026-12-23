@@ -64,9 +64,9 @@ export const router = createRouter({
       meta: { title: '审计日志', sub: '谁在什么时候对谁做了什么' },
     },
     {
-      path: '/settings',
+      path: '/settings/:group?',
       component: SettingsView,
-      meta: { title: '设置', sub: '端口、配额、备份和管理员密码' },
+      meta: { title: '设置', sub: '平台配置，按类别分组' },
     },
     { path: '/:pathMatch(.*)*', redirect: '/' },
   ],

@@ -39,6 +39,8 @@ const selfInfo = ref<{
   supported: boolean
   mode: string
   adopted: boolean
+  install_dir: string
+  public_host: string
 } | null>(null)
 const selfFile = ref<File | null>(null)
 const selfUploading = ref(false)
@@ -81,6 +83,8 @@ async function loadSelf() {
       supported: boolean
       mode: string
       adopted: boolean
+      install_dir: string
+      public_host: string
     }>('/upgrades/self')
   } catch (e) {
     selfWarning.value = errorMessage(e, '读取平台版本失败')
@@ -493,9 +497,12 @@ function statusText(v: Version): string {
         </div>
         <ArrowUpCircle :size="20" color="var(--accent)" />
       </div>
-      <div class="small muted-2" style="margin-bottom: 10px">
-        当前平台版本 <span class="mono">{{ selfInfo?.version || '—' }}</span>
-        <span v-if="selfInfo?.binary" class="mono" style="word-break: break-all"> · {{ selfInfo.binary }}</span>
+      <div class="detail-grid" style="margin-bottom: 12px">
+        <div class="detail-item"><span class="detail-label">平台版本</span><span class="detail-value mono">{{ selfInfo?.version || '—' }}</span></div>
+        <div class="detail-item"><span class="detail-label">运行模式</span><span class="detail-value mono">{{ selfInfo?.mode || '—' }}</span></div>
+        <div class="detail-item"><span class="detail-label">对外地址</span><span class="detail-value mono">{{ selfInfo?.public_host || '—' }}</span></div>
+        <div class="detail-item"><span class="detail-label">安装目录</span><span class="detail-value mono">{{ selfInfo?.install_dir || '—' }}</span></div>
+        <div class="detail-item" style="grid-column: span 2"><span class="detail-label">程序路径</span><span class="detail-value mono">{{ selfInfo?.binary || '—' }}</span></div>
       </div>
       <div v-if="selfInfo && selfInfo.supported && !selfInfo.adopted" class="row small" style="color: var(--amber); align-items: flex-start; margin-bottom: 10px">
         <AlertTriangle :size="15" style="flex: 0 0 auto; margin-top: 1px" />

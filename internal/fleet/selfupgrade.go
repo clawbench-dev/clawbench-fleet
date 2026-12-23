@@ -55,6 +55,12 @@ func (s *Service) SelfUpgradeInfo(ctx context.Context) map[string]any {
 		// restarting it. The page uses this to explain why it is disabled.
 		"supported": s.Sys.Mode() != selfModeDev,
 		"mode":      s.Sys.Mode(),
+		// install_dir and public_host are read-only facts about this deployment.
+		// They used to sit on the settings page next to the knobs, where an
+		// operator could not tell them apart from something editable; they live
+		// with the platform-upgrade card instead.
+		"install_dir": s.Cfg.Clawbench.InstallDir,
+		"public_host": s.PublicHost(),
 		// The unit file is what adoption leaves behind, so its presence is the
 		// only lasting sign that the platform is managed by systemd. The page
 		// shows a status line instead of the adopt button when it is there.

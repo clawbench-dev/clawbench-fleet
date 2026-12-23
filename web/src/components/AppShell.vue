@@ -3,7 +3,9 @@ import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   ArrowUpCircle,
+  KeyRound,
   LayoutDashboard,
+  LoaderCircle,
   LogOut,
   Menu,
   Package,
@@ -14,11 +16,48 @@ import {
   Upload,
   Users,
 } from 'lucide-vue-next'
+import { api, errorMessage } from '../api'
+import Modal from './Modal.vue'
 import { auth, logout } from '../stores/auth'
+import { toast } from '../stores/toast'
 
 const route = useRoute()
 const router = useRouter()
 const open = ref(false)
+
+// Changing the admin password lives here next to the account it belongs to,
+// not in the platform settings page: it is account security, not a platform
+// knob, and it has no save button of its own.
+const pwdOpen = ref(false)
+const pwdSaving = ref(false)
+const pwd = ref({ current_password: '', new_password: '', confirm: '' })
+
+function openPwd() {
+  pwd.value = { current_password: '', new_password: '', confirm: '' }
+  pwdOpen.value = true
+}
+
+async function changePassword() {
+  if (pwd.value.new_password !== pwd.value.confirm) {
+    toast('两次输入的新密码不一致', 'error')
+    return
+  }
+  pwdSaving.value = true
+  try {
+    await api.post('/auth/password', {
+      current_password: pwd.value.current_password,
+      new_password: pwd.value.new_password,
+    })
+    toast('密码已修改，请重新登录', 'success')
+    pwdOpen.value = false
+    auth.admin = null
+    router.push('/login')
+  } catch (e) {
+    toast(errorMessage(e, '修改失败'), 'error')
+  } finally {
+    pwdSaving.value = false
+  }
+}
 
 const nav = [
   { to: '/', label: '总览', icon: LayoutDashboard },
@@ -76,6 +115,9 @@ async function doLogout() {
             <div class="admin-name">{{ auth.admin?.username || 'admin' }}</div>
             <div class="admin-role">超级管理员</div>
           </div>
+          <button class="btn btn-ghost btn-icon" type="button" title="修改密码" @click="openPwd">
+            <KeyRound :size="15" />
+          </button>
         </div>
         <button class="btn btn-ghost" style="width: 100%; margin-top: 6px" type="button" @click="doLogout">
           <LogOut />
@@ -83,6 +125,22 @@ async function doLogout() {
         </button>
       </div>
     </aside>
+
+    <Modal v-if="pwdOpen" title="修改管理员密码" @close="pwdOpen = false">
+      <div class="stack">
+        <div class="field"><label>当前密码</label><input v-model="pwd.current_password" class="input" type="password" autocomplete="current-password" /></div>
+        <div class="field"><label>新密码</label><input v-model="pwd.new_password" class="input" type="password" autocomplete="new-password" /></div>
+        <div class="field"><label>再输一次新密码</label><input v-model="pwd.confirm" class="input" type="password" autocomplete="new-password" /></div>
+        <div class="small muted-2">改完要用新密码重新登录；密码只存在平台数据库里，用 bcrypt 哈希保存。</div>
+      </div>
+      <template #footer>
+        <button class="btn" type="button" @click="pwdOpen = false">取消</button>
+        <button class="btn btn-primary" type="button" :disabled="pwdSaving" @click="changePassword">
+          <LoaderCircle v-if="pwdSaving" :size="14" class="spin" />
+          {{ pwdSaving ? '修改中…' : '修改密码' }}
+        </button>
+      </template>
+    </Modal>
 
     <div v-if="open" class="sidebar-scrim" @click="open = false" />
 
@@ -108,3 +166,15 @@ async function doLogout() {
     </div>
   </div>
 </template>
+
+<style scoped>
+.spin {
+  animation: spin 0.9s linear infinite;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+</style>
