@@ -17,6 +17,7 @@ const (
 	fieldCPUQuota  = "cpu_quota"
 	fieldMemoryMax = "memory_max"
 	fieldTasksMax  = "tasks_max"
+	fieldError     = "error"
 
 	auditTenantUpdate = "tenant.update"
 

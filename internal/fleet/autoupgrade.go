@@ -62,6 +62,9 @@ func (s *Service) autoApplyNewest(ctx context.Context, ac AuditContext) (*AutoUp
 	// version ever installed becomes current on its own. The fleet counts as
 	// upgraded only when every running instance already reports the version.
 	if s.allTenantsOn(target, tenants) {
+		// The fleet is already there: record it so a later manual rollback
+		// is not pushed right back on the next schedule run.
+		s.rememberAutoUpgrade(target)
 		return nil, nil
 	}
 	if lockErr := s.beginUpgrade(); lockErr != nil {
@@ -69,50 +72,76 @@ func (s *Service) autoApplyNewest(ctx context.Context, ac AuditContext) (*AutoUp
 	}
 	defer s.endUpgrade()
 
+	oldVersion, jobID, rolloutErr := s.autoRollout(ctx, ac, target, tenants)
+	res := &AutoUpgradeResult{Version: target, PilotTenant: tenants[0].Username, JobID: jobID, RolledBack: rolloutErr != nil && oldVersion != ""}
+	if rolloutErr == nil {
+		return res, nil
+	}
+	res.RolledBack = oldVersion != ""
+	return res, rolloutErr
+}
+
+// autoRollout runs pilot then batch under the upgrade lock and returns the
+// rollback target, the batch job id and any error. On batch failure it
+// restores that target.
+func (s *Service) autoRollout(ctx context.Context, ac AuditContext, target string, tenants []domain.Tenant) (string, int64, error) {
+	// The "previous" for a failed rollout is the version that was current
+	// before the pilot switched the symlink, not the target itself.
 	current, _ := s.Store.CurrentVersion()
 	oldVersion := ""
-	if current != nil {
+	if current != nil && current.Version != target {
 		oldVersion = current.Version
+	} else if prev, err := s.Store.PreviousVersion(); err == nil {
+		oldVersion = prev.Version
 	}
-
-	// The oldest running instance pilots: it is the one the operator is most
-	// likely to watch, and picking it by id keeps the choice repeatable.
 	pilot := tenants[0]
-	res := &AutoUpgradeResult{Version: target, PilotTenant: pilot.Username}
 	detail := map[string]any{fieldVersion: target, "previous": oldVersion, "pilot_tenant": pilot.Username}
-
 	if _, pilotErr := s.pilotLocked(ctx, target, pilot.ID, ac); pilotErr != nil {
 		// pilotLocked already put the symlink and the pilot instance back.
 		s.rememberAutoUpgrade(target)
 		s.Audit(ac, "upgrade.auto", nil, detail, pilotErr)
-		return res, fmt.Errorf("自动升级试点失败，已回退：%w", pilotErr)
+		return oldVersion, 0, fmt.Errorf("自动升级试点失败，已回退：%w", pilotErr)
 	}
-
 	cause := errors.New("批量升级失败")
-	job, run, err := s.prepareUpgrade(target, ac)
-	if err == nil {
-		res.JobID = job.ID
-		run()
-		finished, _ := s.Store.GetJob(job.ID)
-		if finished != nil && finished.Status == domain.JobSucceeded {
-			s.rememberAutoUpgrade(target)
-			detail["upgraded"] = len(tenants)
-			s.Audit(ac, "upgrade.auto", nil, detail, nil)
-			return res, nil
-		}
-	} else {
-		cause = err
+	jobID, done, batchErr := s.autoBatch(ctx, ac, target)
+	if batchErr == nil && done {
+		detail["upgraded"] = len(tenants)
+		s.Audit(ac, "upgrade.auto", nil, detail, nil)
+		return oldVersion, jobID, nil
+	}
+	if batchErr != nil {
+		cause = batchErr
 	}
 	// The pilot passed but the batch did not run or did not succeed: put the
 	// fleet back on the old version instead of leaving one instance alone on
 	// the new one.
-	res.RolledBack = true
 	if oldVersion != "" {
-		s.rollbackFleet(oldVersion, tenants)
+		s.rollbackFleet(ctx, oldVersion, tenants)
+		detail["rolled_back_to"] = oldVersion
+	} else {
+		cause = fmt.Errorf("%w（没有可回滚的旧版本）", cause)
+		detail["rolled_back_to"] = ""
 	}
 	s.rememberAutoUpgrade(target)
 	s.Audit(ac, "upgrade.auto", nil, detail, cause)
-	return res, fmt.Errorf("自动升级 %s 失败，已回滚到 %s：%w", target, oldVersion, cause)
+	if oldVersion != "" {
+		return oldVersion, jobID, fmt.Errorf("自动升级 %s 失败，已回滚到 %s：%w", target, oldVersion, cause)
+	}
+	return oldVersion, jobID, fmt.Errorf("自动升级 %s 失败，没有可回滚的旧版本：%w", target, cause)
+}
+
+func (s *Service) autoBatch(ctx context.Context, ac AuditContext, target string) (int64, bool, error) {
+	job, run, err := s.prepareUpgrade(target, ac)
+	if err != nil {
+		return 0, false, err
+	}
+	run(ctx)
+	finished, _ := s.Store.GetJob(job.ID)
+	if finished != nil && finished.Status == domain.JobSucceeded {
+		s.rememberAutoUpgrade(target)
+		return job.ID, true, nil
+	}
+	return job.ID, false, nil
 }
 
 // rememberAutoUpgrade records the version the rollout just handled, so the next

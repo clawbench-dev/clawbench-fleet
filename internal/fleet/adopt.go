@@ -217,7 +217,7 @@ func (s *Service) runAdopt(ctx context.Context, jobID int64, names []string, ite
 		for _, itemID := range itemIDs {
 			_ = s.Store.UpdateJobItem(itemID, domain.JobFailed, err.Error())
 		}
-		result, _ := json.Marshal(map[string]any{fieldDone: 0, statusFailed: len(names), "error": err.Error()})
+		result, _ := json.Marshal(map[string]any{fieldDone: 0, statusFailed: len(names), fieldError: err.Error()})
 		_ = s.Store.FinishJob(jobID, domain.JobFailed, string(result))
 		return
 	}

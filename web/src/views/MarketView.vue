@@ -57,17 +57,24 @@ async function loadInfo() {
   }
 }
 
+let itemsSeq = 0
+
 async function loadItems() {
+  const seq = ++itemsSeq
+  const kind = active.value
   loading.value = true
   try {
-    const res = await api.get<{ items: MarketItem[] }>(`/market/items?kind=${active.value}`)
+    const res = await api.get<{ items: MarketItem[] }>(`/market/items?kind=${kind}`)
+    // A slower response from a previously selected tab must not overwrite the
+    // list of the tab the user is looking at now.
+    if (seq !== itemsSeq || kind !== active.value) return
     items.value = res.items || []
     expanded.value = ''
     details.value = {}
   } catch (e) {
-    toast(errorMessage(e, '加载失败'), 'error')
+    if (seq === itemsSeq && kind === active.value) toast(errorMessage(e, '加载失败'), 'error')
   } finally {
-    loading.value = false
+    if (seq === itemsSeq) loading.value = false
   }
 }
 
@@ -143,6 +150,8 @@ async function saveMCP() {
   }
 }
 
+let detailSeq = 0
+
 async function toggleVersions(item: MarketItem) {
   const key = keyOf(item)
   if (expanded.value === key) {
@@ -151,14 +160,17 @@ async function toggleVersions(item: MarketItem) {
   }
   expanded.value = key
   if (details.value[key]) return
+  const seq = ++detailSeq
   detailLoading.value = key
   try {
     const res = await api.get<{ item: MarketItem }>(`/market/item?kind=${encodeURIComponent(item.kind)}&id=${encodeURIComponent(item.id)}`)
+    if (seq !== detailSeq || expanded.value !== key) return
     details.value = { ...details.value, [key]: res.item.versions || [] }
   } catch (e) {
-    toast(errorMessage(e, '读取版本失败'), 'error')
+    if (seq === detailSeq && expanded.value === key) toast(errorMessage(e, '读取版本失败'), 'error')
   } finally {
-    detailLoading.value = ''
+    // Only clear the spinner if this request is still the latest one.
+    if (seq === detailSeq) detailLoading.value = ''
   }
 }
 

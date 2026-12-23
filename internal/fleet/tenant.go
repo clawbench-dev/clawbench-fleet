@@ -326,6 +326,9 @@ func (s *Service) sshAllowed(def bool, override *bool) bool {
 // already uses for Clawbench. Both must succeed: a shell without a password
 // looks enabled but cannot be used.
 func (s *Service) applySSHAccess(ctx context.Context, t *domain.Tenant, password string) error {
+	if domain.ProtectedUsername(t.Username) {
+		return errors.New("root 是系统账号，平台不修改它的 SSH 设置")
+	}
 	if err := s.Sys.SetShell(ctx, t.Username, s.Cfg.SSH.Shell); err != nil {
 		return fmt.Errorf("设置登录 shell 失败：%w", err)
 	}
@@ -341,6 +344,9 @@ func (s *Service) applySSHAccess(ctx context.Context, t *domain.Tenant, password
 // nologin shell and a locked password. It does not touch the Clawbench web
 // login, which keeps working with the existing password.
 func (s *Service) revokeSSHAccess(ctx context.Context, t *domain.Tenant) error {
+	if domain.ProtectedUsername(t.Username) {
+		return errors.New("root 是系统账号，平台不修改它的 SSH 设置")
+	}
 	if err := s.Sys.SetShell(ctx, t.Username, s.Cfg.System.UserShell); err != nil {
 		return fmt.Errorf("恢复 nologin 失败：%w", err)
 	}
@@ -354,7 +360,7 @@ func (s *Service) revokeSSHAccess(ctx context.Context, t *domain.Tenant) error {
 // A password is only installed when the caller generated a new one; otherwise
 // the existing Linux password is left untouched.
 func (s *Service) repairSSHAccess(ctx context.Context, t *domain.Tenant, newPassword string) error {
-	if !t.SSHEnabled {
+	if domain.ProtectedUsername(t.Username) || !t.SSHEnabled {
 		return nil
 	}
 	if newPassword != "" {
@@ -809,8 +815,11 @@ func (s *Service) ResetPassword(ctx context.Context, id int64, ac AuditContext) 
 	}
 	// Keep the Linux password in step with the Clawbench password, otherwise
 	// the employee would have two different passwords depending on how they
-	// log in.
-	if t.SSHEnabled {
+	// log in. A protected system account never has its shell or password
+	// touched, even if an older row still says SSH was enabled.
+	if domain.ProtectedUsername(t.Username) {
+		t.SSHEnabled = false
+	} else if t.SSHEnabled {
 		if err := s.applySSHAccess(ctx, t, password); err != nil {
 			return nil, "", err
 		}
@@ -863,6 +872,9 @@ func (s *Service) RepairTenant(ctx context.Context, id int64, ac AuditContext) (
 			return nil, "", genErr
 		}
 		newPassword = generated
+	}
+	if domain.ProtectedUsername(t.Username) {
+		t.SSHEnabled = false
 	}
 	if err := s.repairSSHAccess(ctx, t, newPassword); err != nil {
 		return nil, "", err
@@ -1406,7 +1418,7 @@ func (s *Service) runImport(ctx context.Context, jobID int64, rows []ImportRow, 
 	_ = successCSV.Write([]string{"username", "display_name", "address", "password"})
 	var failures bytes.Buffer
 	failCSV := csv.NewWriter(&failures)
-	_ = failCSV.Write([]string{"username", "error"})
+	_ = failCSV.Write([]string{"username", fieldError})
 
 	done, failed := 0, 0
 	for i, row := range rows {

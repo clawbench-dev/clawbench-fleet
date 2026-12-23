@@ -444,7 +444,7 @@ func TestUpgradeFailurePaths(t *testing.T) {
 			t.Fatal(err)
 		}
 		svc.Sys = hookSystem{restartErr: errSimulated}.with(svc.Sys)
-		svc.runUpgrade(job.ID, "0.2.0", "0.1.0", []domain.Tenant{*tenant}, []int64{item}, AuditContext{Actor: "tester"}, "upgrade.apply")
+		svc.runUpgrade(context.Background(), job.ID, "0.2.0", "0.1.0", []domain.Tenant{*tenant}, []int64{item}, AuditContext{Actor: "tester"}, "upgrade.apply")
 		got, err := svc.Job(job.ID)
 		if err != nil || got.Status != domain.JobFailed {
 			t.Fatalf("job = %+v %v", got, err)

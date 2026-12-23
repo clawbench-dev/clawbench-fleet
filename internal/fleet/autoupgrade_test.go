@@ -207,6 +207,9 @@ func TestAutoUpgradeIsQuietWhenThereIsNothingToDo(t *testing.T) {
 		if res, err := svc.autoApplyNewest(ctx, AuditContext{}); res != nil || err != nil {
 			t.Fatalf("already running it = %+v %v", res, err)
 		}
+		if last, err := svc.Store.GetSettingValue(autoUpgradeLastKey); err != nil || last != "0.2.0" {
+			t.Fatalf("last handled version = %q %v, want 0.2.0 recorded", last, err)
+		}
 	})
 }
 
@@ -412,4 +415,54 @@ func TestRememberAutoUpgradeSwallowsWriteErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc.rememberAutoUpgrade("1.0.0")
+}
+
+func TestAutoUpgradeBatchFailureWithoutOldVersionDoesNotClaimRollback(t *testing.T) {
+	svc := newService(t)
+	ctx := context.Background()
+	createRunning(t, svc, "alice")
+	createRunning(t, svc, "bob")
+	// One version only: the first install becomes current, so there is no
+	// older version to roll back to when the batch fails.
+	if _, err := svc.InstallFromNpm(ctx, "0.2.0", AuditContext{}); err != nil {
+		t.Fatal(err)
+	}
+	fastHealth(svc)
+	svc.Sys = failRestartSystem{System: svc.Sys, unit: svc.Cfg.UnitName("bob")}
+	if cur, cerr := svc.Store.CurrentVersion(); cerr != nil || cur.Version != "0.2.0" {
+		t.Fatalf("unexpected current before rollout: %+v %v", cur, cerr)
+	}
+	if prev, perr := svc.Store.PreviousVersion(); perr == nil {
+		t.Fatalf("unexpected previous before rollout: %+v", prev)
+	}
+	res, err := svc.autoApplyNewest(ctx, AuditContext{Actor: actorSystem})
+	if err == nil || !strings.Contains(err.Error(), "没有可回滚") {
+		t.Fatalf("batch failure error = %v", err)
+	}
+	if res == nil || res.RolledBack {
+		t.Fatalf("res = %+v, RolledBack must be false without an old version", res)
+	}
+	if blocked, err := svc.Store.GetSettingValue(autoUpgradeLastKey); err != nil || blocked != "0.2.0" {
+		t.Fatalf("last handled version = %q %v", blocked, err)
+	}
+	res, err = svc.autoApplyNewest(ctx, AuditContext{Actor: actorSystem})
+	if err != nil || res != nil {
+		t.Fatalf("handled version must be skipped: %+v %v", res, err)
+	}
+}
+
+func TestAutoUpgradeBatchUsesCallerContextTimeout(t *testing.T) {
+	svc := newService(t)
+	alice := createRunning(t, svc, "alice")
+	installTwoVersions(t, svc)
+	ctx, cancel := context.WithCancel(context.Background())
+	svc.Sys = lockProbeSystem{System: svc.Sys, onRestart: func() { cancel() }}
+	_, err := svc.autoApplyNewest(ctx, AuditContext{Actor: actorSystem})
+	if err == nil {
+		t.Fatal("a canceled rollout must fail")
+	}
+	fresh, _ := svc.GetTenant(alice.ID)
+	if fresh.Version == "0.2.0" {
+		t.Fatalf("cancelled rollout should not report the target version, got %+v", fresh)
+	}
 }

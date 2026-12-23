@@ -60,36 +60,73 @@ if [ -f /etc/systemd/system/clawbench-fleet.service ]; then
   exit 1
 fi
 
+if [ ! -x ./clawbench-fleet ]; then
+  if [ -n "$SKIP_BUILD" ]; then
+    echo "找不到可执行的 ./clawbench-fleet，无法 --restart-skip-build；请先运行 ./build.sh" >&2
+  else
+    echo "构建后没有找到可执行的 ./clawbench-fleet" >&2
+  fi
+  exit 1
+fi
+
 PORT="${LISTEN##*:}"
 LOG=".fleet-dev/fleet.log"
 mkdir -p .fleet-dev
 
 echo "==> restarting on ${LISTEN}"
 
-# 先停掉占着这个端口的旧进程。只认 clawbench-fleet 自己的进程，端口被别人占了
-# 就报错退出，不能顺手把别的程序杀了。
-OLD_PID=""
+# listener_pids prints the PIDs listening on a local TCP port. The port is an
+# exact filter (sport = :PORT), so IPv6 and bound-host forms such as
+# 127.0.0.1:30000 or [::1]:30000 both work and unrelated ports never match.
+listener_pids() {
+  local port="$1" out line
+  command -v ss >/dev/null 2>&1 || return 0
+  out=$(ss -ltnpH "sport = :${port}" 2>/dev/null || true)
+  while IFS= read -r line; do
+    [ -n "$line" ] || continue
+    case "$line" in
+      State*) continue ;;
+    esac
+    printf '%s\n' "$line" | grep -o 'pid=[0-9]*' | cut -d= -f2 || true
+  done <<< "$out" | sort -u
+}
+
+# is_fleet_pid refuses any PID whose executable name is not clawbench-fleet.
+is_fleet_pid() {
+  local pid="$1" name=""
+  if [ -r "/proc/${pid}/comm" ]; then
+    name=$(cat "/proc/${pid}/comm" 2>/dev/null || true)
+  elif command -v ps >/dev/null 2>&1; then
+    name=$(ps -o comm= -p "$pid" 2>/dev/null | tr -d '[:space:]' || true)
+  fi
+  [ "$name" = "clawbench-fleet" ]
+}
+
+OLD_PIDS=""
 if command -v ss >/dev/null 2>&1; then
-  OLD_PID=$(ss -ltnp 2>/dev/null | grep ":${PORT} " | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2 || true)
+  mapfile -t OLD_PIDS < <(listener_pids "$PORT")
+else
+  echo "  没找到 ss 命令，跳过旧进程检查" >&2
 fi
-if [ -n "$OLD_PID" ]; then
-  OLD_CMD=$(ps -o cmd= -p "$OLD_PID" 2>/dev/null || true)
-  if [[ "$OLD_CMD" != *clawbench-fleet* ]]; then
-    echo "端口 ${PORT} 被别的程序占着（pid ${OLD_PID}），不敢动它: ${OLD_CMD}" >&2
+for pid in "${OLD_PIDS[@]}"; do
+  [ -n "$pid" ] || continue
+  if ! is_fleet_pid "$pid"; then
+    echo "端口 ${PORT} 被别的程序占着（pid ${pid}），不敢动它" >&2
     exit 1
   fi
-  echo "  停止旧进程 pid ${OLD_PID}"
-  kill "$OLD_PID" 2>/dev/null || true
+  echo "  停止旧进程 pid ${pid}"
+  kill "$pid" 2>/dev/null || true
   for _ in $(seq 1 15); do
-    kill -0 "$OLD_PID" 2>/dev/null || break
+    kill -0 "$pid" 2>/dev/null || break
     sleep 1
   done
-  if kill -0 "$OLD_PID" 2>/dev/null; then
+  if kill -0 "$pid" 2>/dev/null; then
     echo "  旧进程没退出，强制结束"
-    kill -9 "$OLD_PID" 2>/dev/null || true
+    kill -9 "$pid" 2>/dev/null || true
     sleep 1
   fi
-else
+done
+if [ ${#OLD_PIDS[@]} -eq 0 ]; then
   echo "  没有在跑的旧进程"
 fi
 
@@ -108,8 +145,25 @@ for _ in $(seq 1 30); do
     tail -n 20 "$LOG" >&2
     exit 1
   fi
+  # setsid can fork, leaving $! as a short-lived wrapper; once the listener
+  # appears, wait for the real PID to be healthy and report that PID.
+  if command -v ss >/dev/null 2>&1; then
+    mapfile -t LISTENING < <(listener_pids "$PORT")
+    if [ ${#LISTENING[@]} -gt 0 ] && kill -0 "${LISTENING[0]}" 2>/dev/null &&
+       ! is_fleet_pid "${LISTENING[0]}"; then
+      echo "端口 ${PORT} 被别的程序重新占用（pid ${LISTENING[0]}），启动失败" >&2
+      exit 1
+    fi
+  fi
   if curl -fsS -m 2 "http://${LISTEN}/api/health" >/dev/null 2>&1; then
-    echo "==> 已重启: http://${LISTEN} ($(curl -fsS -m 2 "http://${LISTEN}/api/health" | sed 's/.*"version":"\([^"]*\)".*/\1/'))"
+    LIVE_PID="$NEW_PID"
+    if command -v ss >/dev/null 2>&1; then
+      mapfile -t LISTENING < <(listener_pids "$PORT")
+      if [ ${#LISTENING[@]} -gt 0 ]; then
+        LIVE_PID="${LISTENING[0]}"
+      fi
+    fi
+    echo "==> 已重启: http://${LISTEN} (pid ${LIVE_PID}, $(curl -fsS -m 2 "http://${LISTEN}/api/health" | sed 's/.*"version":"\([^"]*\)".*/\1/'))"
     exit 0
   fi
   sleep 1

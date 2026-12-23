@@ -18,10 +18,17 @@ const versionLibraryKeep = 5
 // finish at the same time, and both would otherwise delete the same directory.
 var versionPruneMu sync.Mutex
 
+// versionSwitchMu keeps pruneVersions and SetCurrentVersion from running at
+// the same time: pruning must never delete a version the symlink is being
+// switched to.
+var versionSwitchMu sync.RWMutex
+
 // pruneVersions deletes installed versions older than versionLibraryKeep. The
 // current version, the rollback target and whatever the current symlink points
 // at are never deleted, even when they fall outside that window.
 func (s *Service) pruneVersions() {
+	versionSwitchMu.Lock()
+	defer versionSwitchMu.Unlock()
 	versionPruneMu.Lock()
 	defer versionPruneMu.Unlock()
 

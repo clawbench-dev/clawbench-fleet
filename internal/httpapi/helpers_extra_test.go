@@ -64,22 +64,62 @@ func TestClientIPAndOrigin(t *testing.T) {
 	if !sameOrigin(r) {
 		t.Fatal("no Origin header should be allowed")
 	}
+	// The test request is plain HTTP (no TLS, no forwarded proto), so an
+	// https Origin is a different origin even for the same host.
 	r.Header.Set("Origin", "https://fleet.example.com")
+	if sameOrigin(r) {
+		t.Fatal("https origin over plain http should be rejected")
+	}
+	r.Header.Set("Origin", "http://fleet.example.com")
 	if !sameOrigin(r) {
 		t.Fatal("matching origin should be allowed")
 	}
+	// Behind a TLS-terminating proxy the public scheme comes from
+	// X-Forwarded-Proto, so https origins match and http origins do not.
+	r.Header.Set("X-Forwarded-Proto", "https")
+	r.Header.Set("Origin", "https://fleet.example.com")
+	if !sameOrigin(r) {
+		t.Fatal("https origin over forwarded https should be allowed")
+	}
+	r.Header.Set("Origin", "http://fleet.example.com")
+	if sameOrigin(r) {
+		t.Fatal("http origin over forwarded https should be rejected")
+	}
+	r.Header.Set("X-Forwarded-Proto", "https, http")
+	r.Header.Set("Origin", "https://fleet.example.com")
+	if !sameOrigin(r) {
+		t.Fatal("first X-Forwarded-Proto entry should decide the scheme")
+	}
+	r.Header.Del("X-Forwarded-Proto")
 	r.Header.Set("Origin", "https://evil.example.com")
 	if sameOrigin(r) {
 		t.Fatal("different origin should be rejected")
+	}
+	r.Header.Set("Origin", "http://fleet.example.com:8080")
+	if sameOrigin(r) {
+		t.Fatal("mismatched explicit port should be rejected")
+	}
+	r.Host = "fleet.example.com:80"
+	r.Header.Set("Origin", "http://fleet.example.com")
+	if !sameOrigin(r) {
+		t.Fatal("default http port should match an omitted port")
+	}
+	r.Host = "fleet.example.com:443"
+	r.Header.Set("Origin", "http://fleet.example.com")
+	if sameOrigin(r) {
+		t.Fatal("http origin should not match host on 443")
 	}
 	r.Header.Set("Origin", "//bad url")
 	if sameOrigin(r) {
 		t.Fatal("malformed origin should be rejected")
 	}
-	if !equalHost("fleet.example.com:443", "fleet.example.com") {
-		t.Fatal("default https port should match")
+	if !equalHost("https", "fleet.example.com:443", "fleet.example.com") {
+		t.Fatal("default https port should match under https")
 	}
-	if !equalHost("FLEET.example.com:80", "fleet.example.com") {
+	if equalHost("http", "fleet.example.com:443", "fleet.example.com") {
+		t.Fatal("port 443 is not the default port for http")
+	}
+	if !equalHost("http", "FLEET.example.com:80", "fleet.example.com") {
 		t.Fatal("host comparison should be case-insensitive")
 	}
 }

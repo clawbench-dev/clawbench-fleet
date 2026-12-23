@@ -73,6 +73,8 @@ func (s *Service) disableTenantSSH(ctx context.Context, t *domain.Tenant, ac Aud
 	}
 	t.SSHEnabled = false
 	if err := s.Store.UpdateTenant(t); err != nil {
+		// The shell is already closed; keep the record in step with the
+		// account rather than pretending SSH is still on.
 		return t, err
 	}
 	s.Audit(ac, "tenant.ssh", t, map[string]any{"enabled": false}, nil)
@@ -84,16 +86,27 @@ func (s *Service) enableTenantSSH(ctx context.Context, t *domain.Tenant, ac Audi
 	if err != nil {
 		return nil, "", err
 	}
+	hadSSH := t.SSHEnabled
 	if err := s.applySSHAccess(ctx, t, password); err != nil {
 		return t, "", err
 	}
 	if err := s.writeTenantConfig(t, password); err != nil {
 		// The account is already open; put it back rather than leave a shell
 		// whose password nobody knows.
-		_ = s.revokeSSHAccess(ctx, t)
+		if !hadSSH {
+			_ = s.revokeSSHAccess(ctx, t)
+		}
 		return t, "", fmt.Errorf("写配置失败：%w", err)
 	}
 	t.SSHEnabled = true
+	// Persist the flag before the restart: a later failure must not leave the
+	// account open while the row still says SSH is disabled.
+	if err := s.Store.UpdateTenant(t); err != nil {
+		if !hadSSH {
+			_ = s.revokeSSHAccess(ctx, t)
+		}
+		return t, "", err
+	}
 	// A running instance has to pick up the new Clawbench password. A stopped
 	// or errored one keeps it for the next start; starting it here would be a
 	// surprise.
@@ -123,7 +136,10 @@ func (s *Service) SetTenantSudo(ctx context.Context, id int64, enabled bool, ac 
 	if domain.ProtectedUsername(t.Username) {
 		return nil, errors.New("root 是系统账号，它本来就能做任何事，不需要这个开关")
 	}
-	if t.Status == domain.StatusTrashed {
+	switch t.Status {
+	case domain.StatusCreating, domain.StatusDeleting:
+		return nil, errors.New("实例正在创建或删除，请稍后再改提权设置")
+	case domain.StatusTrashed:
 		return nil, errors.New("回收站里的租户不能修改提权设置，请先恢复")
 	}
 	if enabled == t.SudoEnabled {
@@ -140,17 +156,26 @@ func (s *Service) SetTenantSudo(ctx context.Context, id int64, enabled bool, ac 
 		return nil, fmt.Errorf("重写 systemd 单元失败：%w", err)
 	}
 	if err := s.reloadUnits(ctx); err != nil {
+		// The unit file on disk already changed; put the old one back so the
+		// disk and the stored flag agree.
 		t.SudoEnabled = !enabled
+		_ = s.writeUnit(ctx, t)
+		_ = s.reloadUnits(ctx)
 		return nil, fmt.Errorf("systemd 重载失败：%w", err)
+	}
+	// Persist the flag before the restart so a failure after the unit has
+	// already dropped NoNewPrivileges is still reflected in the row.
+	if err := s.Store.UpdateTenant(t); err != nil {
+		return t, err
 	}
 	// A running instance keeps the old unit until it is restarted.
 	if t.Status == domain.StatusRunning {
 		if err := s.restartForAccountChange(ctx, t, "tenant.sudo", "修改提权设置后", ac); err != nil {
 			return t, err
 		}
-	}
-	if err := s.Store.UpdateTenant(t); err != nil {
-		return t, err
+		if err := s.Store.UpdateTenant(t); err != nil {
+			return t, err
+		}
 	}
 	s.Audit(ac, "tenant.sudo", t, map[string]any{"enabled": enabled}, nil)
 	return t, nil

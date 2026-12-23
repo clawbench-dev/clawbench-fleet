@@ -67,11 +67,19 @@ func (s *Service) UploadVersion(ctx context.Context, filename string, r io.Reade
 // installUploaded moves the validated upload into the versions directory,
 // records it and makes it current when it is the first version.
 func (s *Service) installUploaded(tmpName, version string, ac AuditContext) (*domain.Version, error) {
+	installUploadMu.Lock()
+	defer installUploadMu.Unlock()
+	if _, getErr := s.Store.GetVersion(version); getErr == nil {
+		return nil, fmt.Errorf("版本 %s 已经存在", version)
+	}
 	destDir := filepath.Join(s.Cfg.VersionsDir(), version)
 	if mkdirErr := os.MkdirAll(destDir, 0o755); mkdirErr != nil {
 		return nil, mkdirErr
 	}
 	dest := filepath.Join(destDir, "clawbench")
+	if _, statErr := os.Stat(dest); statErr == nil {
+		return nil, fmt.Errorf("版本 %s 已经存在", version)
+	}
 	if renameErr := os.Rename(tmpName, dest); renameErr != nil {
 		// Rename across filesystems falls back to a copy.
 		if copyErr := copyFile(tmpName, dest, 0o755); copyErr != nil {
@@ -150,7 +158,14 @@ func hashFile(path string) (string, error) {
 	return hex.EncodeToString(h.Sum(nil)), nil
 }
 
+// installUploadMu serializes installUploaded so two concurrent uploads of the
+// same version cannot overwrite each other's binary before the UNIQUE insert
+// fails.
+var installUploadMu sync.Mutex
+
 func (s *Service) SetCurrentVersion(version string) error {
+	versionSwitchMu.RLock()
+	defer versionSwitchMu.RUnlock()
 	if _, err := s.Store.GetVersion(version); err != nil {
 		return fmt.Errorf("版本 %s 不存在", version)
 	}
@@ -258,9 +273,9 @@ func (s *Service) ApplyUpgrade(ctx context.Context, version string, ac AuditCont
 	if err != nil {
 		return nil, err
 	}
-	go func() {
+	go func() { //nolint:gosec // batch upgrade must outlive the request that started it
 		defer s.endUpgrade()
-		run()
+		run(context.Background())
 	}()
 	release = false
 	return job, nil
@@ -271,7 +286,8 @@ func (s *Service) ApplyUpgrade(ctx context.Context, version string, ac AuditCont
 // upgrade lock: the manual apply runs the job in the background, while the
 // automatic rollout pilots first and runs the job inline, keeping the lock
 // across both steps.
-func (s *Service) prepareUpgrade(version string, ac AuditContext) (*domain.Job, func(), error) {
+// On failure the job is marked failed so no orphaned pending job is left.
+func (s *Service) prepareUpgrade(version string, ac AuditContext) (*domain.Job, func(context.Context), error) {
 	if _, err := s.Store.GetVersion(version); err != nil {
 		return nil, nil, fmt.Errorf("版本 %s 不存在", version)
 	}
@@ -309,15 +325,17 @@ func (s *Service) prepareUpgrade(version string, ac AuditContext) (*domain.Job, 
 	// there and the only place it happens on the manual path.
 	if current == nil || current.Version != version {
 		if err := s.SetCurrentVersion(version); err != nil {
+			result, _ := json.Marshal(map[string]any{fieldError: err.Error()})
+			_ = s.Store.FinishJob(job.ID, domain.JobFailed, string(result))
 			return nil, nil, err
 		}
 	}
-	return job, func() {
-		s.runUpgrade(job.ID, version, oldVersion, tenants, itemIDs, ac, "upgrade.apply")
+	return job, func(ctx context.Context) {
+		s.runUpgrade(ctx, job.ID, version, oldVersion, tenants, itemIDs, ac, "upgrade.apply")
 	}, nil
 }
 
-func (s *Service) runUpgrade(jobID int64, version, oldVersion string, tenants []domain.Tenant, itemIDs []int64, ac AuditContext, auditAction string) {
+func (s *Service) runUpgrade(ctx context.Context, jobID int64, version, oldVersion string, tenants []domain.Tenant, itemIDs []int64, ac AuditContext, auditAction string) {
 	_ = s.Store.MarkJobRunning(jobID)
 	var mu sync.Mutex
 	done, failed := 0, 0
@@ -331,7 +349,7 @@ func (s *Service) runUpgrade(jobID int64, version, oldVersion string, tenants []
 			for i := range work {
 				t := tenants[i]
 				_ = s.Store.UpdateJobItem(itemIDs[i], domain.JobRunning, "")
-				err := s.restartForVersion(context.Background(), t, version)
+				err := s.restartForVersion(ctx, t, version)
 				mu.Lock()
 				done++
 				if err != nil {
@@ -353,7 +371,7 @@ func (s *Service) runUpgrade(jobID int64, version, oldVersion string, tenants []
 
 	if failed > 0 {
 		if oldVersion != "" {
-			s.rollbackFleet(oldVersion, tenants)
+			s.rollbackFleet(ctx, oldVersion, tenants)
 		}
 		result, _ := json.Marshal(map[string]any{"failed": failed, "rolled_back_to": oldVersion})
 		_ = s.Store.FinishJob(jobID, domain.JobFailed, string(result))
@@ -372,10 +390,10 @@ func (s *Service) runUpgrade(jobID int64, version, oldVersion string, tenants []
 // loop will soon report it as such. Skipping it here leaves the fleet on the
 // new version while the version marker says old, so the upgrade page keeps
 // showing the old version.
-func (s *Service) rollbackFleet(oldVersion string, tenants []domain.Tenant) {
+func (s *Service) rollbackFleet(ctx context.Context, oldVersion string, tenants []domain.Tenant) {
 	_ = s.SetCurrentVersion(oldVersion)
 	for _, t := range tenants {
-		_ = s.restartForVersion(context.Background(), t, oldVersion)
+		_ = s.restartForVersion(ctx, t, oldVersion)
 	}
 }
 
@@ -386,6 +404,11 @@ func (s *Service) restartForVersion(ctx context.Context, t domain.Tenant, versio
 		return err
 	}
 	defer s.release()
+	// Reload the row so changes made while the batch was running (sudo, SSH,
+	// disk quota) are not overwritten by the snapshot taken before it began.
+	if fresh, err := s.Store.GetTenant(t.ID); err == nil {
+		t = *fresh
+	}
 	if err := s.Sys.Restart(ctx, t.UnitName); err != nil {
 		_ = s.failTenant(&t, "upgrade.restart", "升级重启失败", err, AuditContext{Actor: "system"})
 		return err
@@ -440,11 +463,13 @@ func (s *Service) Rollback(ctx context.Context, ac AuditContext) (*domain.Job, e
 		itemIDs[i], _ = s.Store.AddJobItem(job.ID, t.ID, t.Username)
 	}
 	if err := s.SetCurrentVersion(previous.Version); err != nil {
+		result, _ := json.Marshal(map[string]any{fieldError: err.Error()})
+		_ = s.Store.FinishJob(job.ID, domain.JobFailed, string(result))
 		return nil, err
 	}
-	go func() {
+	go func() { //nolint:gosec // rollback must outlive the request that started it
 		defer s.endUpgrade()
-		s.runUpgrade(job.ID, previous.Version, currentVersion, tenants, itemIDs, ac, "upgrade.rollback")
+		s.runUpgrade(context.Background(), job.ID, previous.Version, currentVersion, tenants, itemIDs, ac, "upgrade.rollback")
 	}()
 	release = false
 	return job, nil

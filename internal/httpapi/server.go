@@ -142,8 +142,10 @@ func (s *Server) routes() {
 }
 
 // sameOrigin rejects state-changing requests whose Origin header names another
-// host. Browsers always send Origin on cross-site writes, so this blocks a
-// malicious page from driving a logged-in admin's browser.
+// origin. Browsers always send Origin on cross-site writes, so this blocks a
+// malicious page from driving a logged-in admin's browser. The scheme, host
+// and effective port must all match the request's origin; reverse-proxy
+// deployments set X-Forwarded-Proto so the expected scheme stays HTTPS.
 func (s *Server) sameOrigin(next http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		if !sameOrigin(r) {
@@ -190,34 +192,77 @@ func auditCtx(r *http.Request) fleet.AuditContext {
 }
 
 func sameOrigin(r *http.Request) bool {
-	origin := r.Header.Get("Origin")
+	origin := strings.TrimSpace(r.Header.Get("Origin"))
 	if origin == "" {
 		return true
 	}
 	u, err := url.Parse(origin)
-	if err != nil {
+	if err != nil || u.Host == "" {
 		return false
 	}
-	return equalHost(u.Host, r.Host)
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != schemeHTTP && scheme != schemeHTTPS {
+		return false
+	}
+	wantScheme, wantHost := requestOriginParts(r)
+	return sameOriginParts(scheme, effectiveHostPort(u.Host, scheme), wantScheme, wantHost)
 }
 
-// equalHost compares host:port pairs, treating a missing port as the scheme
-// default (80 for http, 443 for https) so "example.com" and "example.com:443"
-// are the same origin.
-func equalHost(a, b string) bool {
-	return hostWithoutDefaultPort(a) == hostWithoutDefaultPort(b)
-}
+const (
+	schemeHTTP  = "http"
+	schemeHTTPS = "https"
+)
 
-func hostWithoutDefaultPort(host string) string {
-	host = strings.ToLower(strings.TrimSpace(host))
-	switch {
-	case strings.HasSuffix(host, ":443"), strings.HasSuffix(host, ":80"):
-		idx := strings.LastIndexByte(host, ':')
-		if !strings.Contains(host[idx+1:], ":") {
-			return host[:idx]
+// requestOriginParts returns the scheme and effective host:port the browser
+// used to reach this server. X-Forwarded-Proto carries the public scheme when
+// the platform sits behind a TLS-terminating proxy.
+func requestOriginParts(r *http.Request) (string, string) {
+	scheme := schemeHTTP
+	if r.TLS != nil {
+		scheme = schemeHTTPS
+	}
+	if proto := strings.TrimSpace(r.Header.Get("X-Forwarded-Proto")); proto != "" {
+		if comma := strings.IndexByte(proto, ','); comma >= 0 {
+			proto = strings.TrimSpace(proto[:comma])
+		}
+		lower := strings.ToLower(proto)
+		if lower == schemeHTTP || lower == schemeHTTPS {
+			scheme = lower
 		}
 	}
-	return host
+	return scheme, effectiveHostPort(r.Host, scheme)
+}
+
+// effectiveHostPort normalizes a host[:port] pair to host:port, filling in
+// the scheme's default port when the header omitted it.
+func effectiveHostPort(host, scheme string) string {
+	host = strings.ToLower(strings.TrimSpace(host))
+	defaultP := defaultPort(scheme)
+	if h, p, err := net.SplitHostPort(host); err == nil && p != "" {
+		return net.JoinHostPort(h, p)
+	}
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		return net.JoinHostPort(strings.Trim(host, "[]"), defaultP)
+	}
+	return net.JoinHostPort(host, defaultP)
+}
+
+func defaultPort(scheme string) string {
+	if scheme == schemeHTTPS {
+		return "443"
+	}
+	return "80"
+}
+
+// equalHost compares host:port pairs for the same scheme, treating a missing
+// port as that scheme's default so "example.com" and "example.com:443" match
+// under https but not under http.
+func equalHost(scheme, a, b string) bool {
+	return effectiveHostPort(a, scheme) == effectiveHostPort(b, scheme)
+}
+
+func sameOriginParts(scheme, hostPort, wantScheme, wantHostPort string) bool {
+	return scheme == wantScheme && strings.EqualFold(hostPort, wantHostPort)
 }
 
 func (s *Server) withHeaders(next http.Handler) http.Handler {

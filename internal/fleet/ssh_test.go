@@ -461,8 +461,11 @@ func TestRestoreTenantFailsWhenSSHSetupFails(t *testing.T) {
 func TestSetTenantSSHRefusesRoot(t *testing.T) {
 	svc, rec := newSSHTestService(t)
 	ctx := context.Background()
+	if err := rec.CreateUser(ctx, "root", 0); err != nil {
+		t.Fatal(err)
+	}
 	tenant := &domain.Tenant{
-		Username: "root", DisplayName: "root", Port: svc.Cfg.Clawbench.PortStart,
+		Username: "root", DisplayName: "root", UID: 1, GID: 1, Port: svc.Cfg.Clawbench.PortStart,
 		Status: domain.StatusRunning, UnitName: svc.Cfg.UnitName("root"),
 	}
 	if err := svc.Store.CreateTenant(tenant); err != nil {
@@ -715,5 +718,138 @@ func TestSetTenantSudoHealthCheckFailure(t *testing.T) {
 	}
 	if updated == nil || updated.Status != domain.StatusError {
 		t.Fatalf("tenant after failed health check = %+v", updated)
+	}
+	stored, err := svc.GetTenant(tenant.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !stored.SudoEnabled {
+		t.Fatal("the flag must be persisted once the unit no longer blocks escalation")
+	}
+}
+
+func TestSetTenantSudoRejectsHalfBuiltTenant(t *testing.T) {
+	svc, _ := newSSHTestService(t)
+	ctx := context.Background()
+	tenant := &domain.Tenant{
+		Username: "sudobuilding", Port: svc.Cfg.Clawbench.PortStart,
+		Status: domain.StatusCreating, UnitName: svc.Cfg.UnitName("sudobuilding"),
+	}
+	if err := svc.Store.CreateTenant(tenant); err != nil {
+		t.Fatal(err)
+	}
+	for _, status := range []string{domain.StatusCreating, domain.StatusDeleting} {
+		tenant.Status = status
+		if _, sudoErr := svc.SetTenantSudo(ctx, tenant.ID, true, AuditContext{}); sudoErr == nil {
+			t.Fatalf("changing sudo while %s must be refused", status)
+		}
+	}
+}
+
+func TestSetTenantSudoReloadFailureRestoresUnitFile(t *testing.T) {
+	svc, _ := newSSHTestService(t)
+	ctx := context.Background()
+	tenant, _, err := svc.CreateTenant(ctx, CreateTenantInput{Username: "sudoreloadfile"}, AuditContext{})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	unitPath := svc.Cfg.UnitPath("sudoreloadfile")
+	hooked := hookSystem{reloadErr: errors.New("daemon-reload: boom")}
+	svc.Sys = hooked.with(svc.Sys)
+	if _, err := svc.SetTenantSudo(ctx, tenant.ID, true, AuditContext{}); err == nil {
+		t.Fatal("reload failure must be reported")
+	}
+	unit, err := os.ReadFile(unitPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(unit), "NoNewPrivileges=true") {
+		t.Fatalf("unit file must be restored after reload failure:\n%s", unit)
+	}
+	stored, err := svc.GetTenant(tenant.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.SudoEnabled {
+		t.Fatal("sudo_enabled must stay off after reload failure")
+	}
+}
+
+func TestSetTenantSSHPersistsFlagBeforeRestartFailure(t *testing.T) {
+	svc, rec := newSSHTestService(t)
+	ctx := context.Background()
+	tenant, _, err := svc.CreateTenant(ctx, CreateTenantInput{
+		Username: "sshpersist", SSHEnabled: boolPtr(false),
+	}, AuditContext{})
+	if err != nil {
+		t.Fatalf("create: %v", err)
+	}
+	rec.restartErr = errors.New("systemctl: boom")
+	if _, _, sshErr := svc.SetTenantSSH(ctx, tenant.ID, true, AuditContext{}); sshErr == nil {
+		t.Fatal("restart failure must be reported")
+	}
+	stored, err := svc.GetTenant(tenant.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !stored.SSHEnabled {
+		t.Fatal("ssh_enabled must be persisted even when the restart fails")
+	}
+}
+
+func TestResetPasswordAndRepairNeverTouchRootSSH(t *testing.T) {
+	svc, rec := newSSHTestService(t)
+	ctx := context.Background()
+	if err := rec.CreateUser(ctx, "root", 0); err != nil {
+		t.Fatal(err)
+	}
+	tenant := &domain.Tenant{
+		Username: "root", DisplayName: "root", Port: svc.Cfg.Clawbench.PortStart,
+		Status: domain.StatusRunning, UnitName: svc.Cfg.UnitName("root"),
+		SSHEnabled: true,
+		HomeDir:    svc.Cfg.TenantHome("root"), DataDir: svc.Cfg.TenantDataDir("root"),
+	}
+	if err := svc.Store.CreateTenant(tenant); err != nil {
+		t.Fatal(err)
+	}
+	if err := rec.WriteUnit(ctx, tenant.UnitName, svc.unitContent(tenant)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, resetErr := svc.ResetPassword(ctx, tenant.ID, AuditContext{Actor: "tester"}); resetErr != nil {
+		t.Fatalf("reset password: %v", resetErr)
+	}
+	if _, ok := rec.passwords["root"]; ok {
+		t.Fatal("reset password must not touch root's password")
+	}
+	if got, ok := rec.shells["root"]; ok {
+		t.Fatalf("reset password must not touch root's shell: %q", got)
+	}
+	stored, err := svc.GetTenant(tenant.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.SSHEnabled {
+		t.Fatal("reset password must clear ssh_enabled on a protected tenant")
+	}
+	// Put a stale flag back and check repair too.
+	stored.SSHEnabled = true
+	if err := svc.Store.UpdateTenant(stored); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, repairErr := svc.RepairTenant(ctx, tenant.ID, AuditContext{Actor: "tester"}); repairErr != nil {
+		t.Fatalf("repair: %v", repairErr)
+	}
+	if _, ok := rec.passwords["root"]; ok {
+		t.Fatal("repair must not touch root's password")
+	}
+	if got, ok := rec.shells["root"]; ok {
+		t.Fatalf("repair must not touch root's shell: %q", got)
+	}
+	stored, err = svc.GetTenant(tenant.ID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored.SSHEnabled {
+		t.Fatal("repair must clear ssh_enabled on a protected tenant")
 	}
 }
