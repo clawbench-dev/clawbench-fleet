@@ -119,6 +119,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/settings/cert", s.protected(s.handleCertInfo))
 	s.mux.HandleFunc("POST /api/settings/cert/regenerate", s.protected(s.handleRegenerateCert))
 	s.mux.HandleFunc("POST /api/tenants/{id}/apply-config", s.protected(s.handleApplyTenantConfig))
+	s.mux.HandleFunc("POST /api/tenants/{id}/account/preview", s.protected(s.handleTenantAccountPreview))
+	s.mux.HandleFunc("POST /api/tenants/{id}/account", s.protected(s.handleTenantAccountSwitch))
 
 	// Resource center (admin): hosted apps, skills and MCP definitions.
 	s.mux.HandleFunc("GET /api/market/items", s.protected(s.handleMarketList))
@@ -386,6 +388,8 @@ func writeServiceErr(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusConflict, "port_exhausted", err.Error())
 	case errors.Is(err, fleet.ErrTenantNotFound):
 		writeErr(w, http.StatusNotFound, "not_found", err.Error())
+	case errors.Is(err, fleet.ErrAccountNeedsConfirm):
+		writeErr(w, http.StatusConflict, "account_exists", err.Error())
 	default:
 		writeErr(w, http.StatusBadRequest, "operation_failed", err.Error())
 	}

@@ -1415,10 +1415,10 @@ func (s *Service) runImport(ctx context.Context, jobID int64, rows []ImportRow, 
 	_ = s.Store.MarkJobRunning(jobID)
 	var success bytes.Buffer
 	successCSV := csv.NewWriter(&success)
-	_ = successCSV.Write([]string{"username", "display_name", "address", "password"})
+	_ = successCSV.Write([]string{fieldUsername, "display_name", "address", "password"})
 	var failures bytes.Buffer
 	failCSV := csv.NewWriter(&failures)
-	_ = failCSV.Write([]string{"username", fieldError})
+	_ = failCSV.Write([]string{fieldUsername, fieldError})
 
 	done, failed := 0, 0
 	for i, row := range rows {
@@ -1495,7 +1495,7 @@ func (c *secretCollector) save(s *Service, jobID int64) {
 	c.mu.Unlock()
 	var buf bytes.Buffer
 	w := csv.NewWriter(&buf)
-	_ = w.Write([]string{"username", "password"})
+	_ = w.Write([]string{fieldUsername, "password"})
 	for _, row := range rows {
 		_ = w.Write([]string{row[0], row[1]})
 	}

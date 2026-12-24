@@ -115,6 +115,50 @@ func (s *Server) handleUpdateTenant(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, map[string]any{fieldTenant: s.svc.TenantDTOFor(*t, r.Host)})
 }
 
+// handleTenantAccountPreview says what switching this tenant to another Linux
+// account would do, without changing anything. The dialog calls it while the
+// operator types, so the confirmation can name the consequence.
+func (s *Server) handleTenantAccountPreview(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "bad_id", err.Error())
+		return
+	}
+	var in struct {
+		Username string `json:"username"`
+	}
+	if !decodeJSON(w, r, &in) {
+		return
+	}
+	preview, err := s.svc.PreviewTenantAccount(r.Context(), id, in.Username)
+	if err != nil {
+		writeServiceErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"preview": preview})
+}
+
+// handleTenantAccountSwitch moves the tenant to the given Linux account. It
+// answers 409 account_exists until the caller confirms that an existing account
+// is reused.
+func (s *Server) handleTenantAccountSwitch(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "bad_id", err.Error())
+		return
+	}
+	var in fleet.ChangeAccountInput
+	if !decodeJSON(w, r, &in) {
+		return
+	}
+	t, err := s.svc.ChangeTenantAccount(r.Context(), id, in, auditCtx(r))
+	if err != nil {
+		writeServiceErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{fieldTenant: s.svc.TenantDTOFor(*t, r.Host)})
+}
+
 func (s *Server) handleTenantProcesses(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {

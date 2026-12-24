@@ -16,6 +16,8 @@ type hookSystem struct {
 	deleteUserErr  error
 	lookupErr      error
 	usedUIDsErr    error
+	userExistsErr  error
+	killErr        error
 	writeUnitErr   error
 	reloadErr      error
 	enableErr      error
@@ -70,6 +72,20 @@ func (h hookSystem) UsedUIDs(ctx context.Context) (map[int]bool, error) {
 		return nil, h.usedUIDsErr
 	}
 	return h.System.UsedUIDs(ctx)
+}
+
+func (h hookSystem) UserExists(ctx context.Context, username string) (bool, error) {
+	if h.userExistsErr != nil {
+		return false, h.userExistsErr
+	}
+	return h.System.UserExists(ctx, username)
+}
+
+func (h hookSystem) KillUserProcesses(ctx context.Context, username string) error {
+	if h.killErr != nil {
+		return h.killErr
+	}
+	return h.System.KillUserProcesses(ctx, username)
 }
 
 func (h hookSystem) WriteUnit(ctx context.Context, unit, content string) error {

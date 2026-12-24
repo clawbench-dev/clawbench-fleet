@@ -64,6 +64,16 @@ func (s *Store) UpdateTenant(t *domain.Tenant) error {
 	return err
 }
 
+// SetTenantAccount points a tenant at another Linux account in a single write:
+// the login name, the account's ids and the three paths derived from the name.
+// It is kept apart from UpdateTenant so an ordinary edit can never rename an
+// account by accident.
+func (s *Store) SetTenantAccount(id int64, username string, uid, gid int, homeDir, dataDir, unitName string) error {
+	_, err := s.db.Exec(`UPDATE tenants SET username=?, uid=?, gid=?, home_dir=?, data_dir=?, unit_name=?, updated_at=? WHERE id=?`,
+		username, uid, gid, homeDir, dataDir, unitName, now(), id)
+	return err
+}
+
 func (s *Store) GetTenant(id int64) (*domain.Tenant, error) {
 	t, err := scanTenant(s.db.QueryRow(`SELECT `+tenantCols+` FROM tenants WHERE id=?`, id))
 	if errors.Is(err, sql.ErrNoRows) {

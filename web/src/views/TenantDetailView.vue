@@ -104,6 +104,28 @@ const profileOpen = ref(false)
 const profileDraft = ref({ display_name: '', notes: '' })
 const profileError = ref('')
 
+// 更换所属用户：把租户换挂到另一个 Linux 账号下。弹窗边输入边问后端会怎样
+// （新建账号 / 复用已有账号 / 接管已有数据），保存前再确认一次。
+type AccountPreview = {
+  username: string
+  valid: boolean
+  error?: string
+  user_exists: boolean
+  home_dir: string
+  data_dir: string
+  has_data: boolean
+  data_bytes: number
+  listening_on: number[]
+}
+const accountOpen = ref(false)
+const accountDraft = ref('')
+const accountPreview = ref<AccountPreview | null>(null)
+const accountPreviewLoading = ref(false)
+const accountError = ref('')
+const accountConfirmOpen = ref(false)
+const accountOldName = ref('')
+let accountPreviewTimer = 0
+
 let timer = 0
 
 // fillQuota copies the saved limits into the form. It runs on every load,
@@ -142,7 +164,10 @@ onMounted(async () => {
   await loadSSH()
   timer = window.setInterval(() => load(true), 5000)
 })
-onBeforeUnmount(() => window.clearInterval(timer))
+onBeforeUnmount(() => {
+  window.clearInterval(timer)
+  window.clearTimeout(accountPreviewTimer)
+})
 
 watch(tab, (value) => {
   if (value === 'audit') loadAudit()
@@ -217,6 +242,8 @@ const busyLabel = computed(() => {
       return '正在保存资源上限，实例会重启一次…'
     case 'restore':
       return '正在恢复账号和数据，家目录大的话要等一会儿…'
+    case 'account':
+      return '正在更换所属用户，会停掉实例、搬数据再重新启动…'
     default:
       return '正在处理…'
   }
@@ -422,6 +449,78 @@ async function savePort() {
     )
   } catch (e) {
     portError.value = errorMessage(e, '修改端口失败')
+  } finally {
+    busy.value = ''
+    load(true)
+  }
+}
+
+function openAccountEdit() {
+  accountOldName.value = tenant.value?.username || ''
+  accountDraft.value = ''
+  accountPreview.value = null
+  accountError.value = ''
+  accountPreviewLoading.value = false
+  accountOpen.value = true
+}
+
+async function refreshAccountPreview() {
+  const name = accountDraft.value.trim()
+  if (!name) {
+    accountPreview.value = null
+    return
+  }
+  accountPreviewLoading.value = true
+  try {
+    const res = await api.post<{ preview: AccountPreview }>(`/tenants/${id.value}/account/preview`, {
+      username: name,
+    })
+    // A slower answer for an earlier spelling must not overwrite the current one.
+    if (accountDraft.value.trim() === name) accountPreview.value = res.preview
+  } catch (e) {
+    if (accountDraft.value.trim() === name) accountError.value = errorMessage(e, '检查用户名失败')
+  } finally {
+    accountPreviewLoading.value = false
+  }
+}
+
+watch(accountDraft, () => {
+  accountError.value = ''
+  accountPreview.value = null
+  window.clearTimeout(accountPreviewTimer)
+  accountPreviewTimer = window.setTimeout(refreshAccountPreview, 300)
+})
+
+function submitAccount() {
+  accountError.value = ''
+  const p = accountPreview.value
+  if (!p || !p.valid) {
+    accountError.value = p?.error || '请先填一个可用的用户名'
+    return
+  }
+  // An existing account is only reused after the operator confirms it; the
+  // consequence is spelled out in the dialog instead of a generic "are you sure".
+  if (p.user_exists) {
+    accountConfirmOpen.value = true
+    return
+  }
+  doAccountSwitch(false)
+}
+
+async function doAccountSwitch(confirmExisting: boolean) {
+  accountConfirmOpen.value = false
+  accountError.value = ''
+  busy.value = 'account'
+  try {
+    const res = await api.post<{ tenant: Tenant }>(`/tenants/${id.value}/account`, {
+      username: accountDraft.value.trim(),
+      confirm_existing: confirmExisting,
+    })
+    tenant.value = res.tenant
+    accountOpen.value = false
+    toast(`已改到用户 ${res.tenant.username} 下面`, 'success')
+  } catch (e) {
+    accountError.value = errorMessage(e, '更换所属用户失败')
   } finally {
     busy.value = ''
     load(true)
@@ -749,6 +848,21 @@ function download(backup: Backup) {
         <div class="card-header"><div class="card-title">基本信息</div></div>
         <div class="detail-grid">
           <div class="detail-item">
+            <span class="detail-label">所属用户</span>
+            <span class="row" style="gap: 8px">
+              <span class="detail-value mono">{{ tenant.username }}</span>
+              <button
+                v-if="!trashed && !tenant.protected"
+                class="btn btn-ghost btn-sm"
+                type="button"
+                :disabled="!!busy"
+                @click="openAccountEdit"
+              >
+                更换
+              </button>
+            </span>
+          </div>
+          <div class="detail-item">
             <span class="detail-label">端口</span>
             <span class="row" style="gap: 8px">
               <span class="detail-value mono">{{ tenant.port }}</span>
@@ -1069,6 +1183,71 @@ function download(backup: Backup) {
       </button>
     </template>
   </Modal>
+
+  <Modal v-if="accountOpen" title="更换所属用户" @close="accountOpen = false">
+    <p class="muted small" style="margin-top: 0">
+      把租户 <span class="mono">{{ accountOldName }}</span> 换到另一个 Linux 账号下面。登录名、家目录、数据目录和 systemd 单元都会跟着变，端口、密码、配额和资料不变；原来的账号不会删除。运行中的实例会停掉、搬完数据再启动。
+    </p>
+    <div class="field">
+      <label>新的用户名</label>
+      <input
+        v-model="accountDraft"
+        class="input mono"
+        placeholder="例如 zhangsan"
+        autocomplete="off"
+        @keyup.enter="submitAccount"
+      />
+    </div>
+    <div v-if="accountPreviewLoading" class="small muted-2" style="margin-top: 8px">正在检查这个用户名…</div>
+    <template v-else-if="accountPreview">
+      <div v-if="!accountPreview.valid" class="small" style="color: var(--red); margin-top: 8px">
+        {{ accountPreview.error }}
+      </div>
+      <template v-else>
+        <div class="card" style="padding: 10px 12px; margin-top: 10px">
+          <div v-if="!accountPreview.user_exists" class="small">
+            本机还没有 <span class="mono">{{ accountPreview.username }}</span> 这个用户，保存时会新建这个 Linux 账号。
+          </div>
+          <div v-else class="small">
+            <span class="mono">{{ accountPreview.username }}</span> 已经存在，保存时会复用这个账号，不新建。
+          </div>
+          <div v-if="accountPreview.has_data" class="small" style="margin-top: 6px; color: var(--amber)">
+            这个用户家里已经有一份 Clawbench 数据（约 {{ formatBytes(accountPreview.data_bytes) }}），改过去等于接管那份数据，不会覆盖也不会合并；你原来那份会留在原来的位置。
+          </div>
+          <div v-if="accountPreview.listening_on?.length" class="small" style="margin-top: 6px; color: var(--amber)">
+            这个用户当前还在监听端口 {{ accountPreview.listening_on.join('、') }}，可能有一个本机没纳管的实例在跑；改过去会先停掉占用租户端口的那个进程。
+          </div>
+          <div class="small muted-2" style="margin-top: 6px">
+            数据目录会变成 <span class="mono">{{ accountPreview.data_dir }}</span>
+          </div>
+        </div>
+      </template>
+    </template>
+    <div v-if="accountError" class="small" style="color: var(--red); margin-top: 8px">{{ accountError }}</div>
+    <template #footer>
+      <button class="btn" type="button" @click="accountOpen = false">取消</button>
+      <button
+        class="btn btn-primary"
+        type="button"
+        :disabled="busy === 'account' || accountPreviewLoading || !accountPreview?.valid"
+        @click="submitAccount"
+      >
+        <LoaderCircle v-if="busy === 'account'" :size="14" class="spin" />
+        {{ busy === 'account' ? '处理中…' : '保存修改' }}
+      </button>
+    </template>
+  </Modal>
+
+  <ConfirmDialog
+    :open="accountConfirmOpen"
+    title="用户已经存在"
+    :message="`用户 ${accountDraft.trim()} 已经存在，改过去会复用这个账号${accountPreview?.has_data ? '，并接管它家里那份 Clawbench 数据（不覆盖、不合并）' : ''}。确定要改到它下面吗？`"
+    confirm-text="确定要改"
+    :busy="busy === 'account'"
+    busy-text="正在处理…"
+    @cancel="accountConfirmOpen = false"
+    @confirm="doAccountSwitch(true)"
+  />
 
   <Modal v-if="portOpen" title="修改端口" @close="portOpen = false">
     <p class="muted small" style="margin-top: 0">

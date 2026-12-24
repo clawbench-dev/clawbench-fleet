@@ -18,6 +18,7 @@ const (
 	fieldMemoryMax = "memory_max"
 	fieldTasksMax  = "tasks_max"
 	fieldError     = "error"
+	fieldUsername  = "username"
 
 	auditTenantUpdate = "tenant.update"
 
