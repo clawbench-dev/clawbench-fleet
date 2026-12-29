@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"time"
 
 	"clawbench-fleet/internal/domain"
@@ -22,7 +23,7 @@ func (s *Store) LoadConfigCenterDraft() (map[string]any, string, error) {
 	}
 	cfg := map[string]any{}
 	if uErr := json.Unmarshal([]byte(raw), &cfg); uErr != nil {
-		return map[string]any{}, updatedAt, nil
+		return nil, updatedAt, fmt.Errorf("config center draft is corrupted: %w", uErr)
 	}
 	return cfg, updatedAt, nil
 }
@@ -71,7 +72,9 @@ func (s *Store) scanConfigCenterVersion(scanner interface{ Scan(...any) error })
 		return domain.ConfigCenterVersion{}, err
 	}
 	v.Config = map[string]any{}
-	_ = json.Unmarshal([]byte(raw), &v.Config)
+	if err := json.Unmarshal([]byte(raw), &v.Config); err != nil {
+		return domain.ConfigCenterVersion{}, fmt.Errorf("config center version %d is corrupted: %w", v.Version, err)
+	}
 	return v, nil
 }
 
@@ -134,7 +137,7 @@ func (s *Store) LoadConfigCenterUserConfig(identity string) (domain.ConfigCenter
 	}
 	cfg := map[string]any{}
 	if uErr := json.Unmarshal([]byte(raw), &cfg); uErr != nil {
-		return domain.ConfigCenterUserConfig{}, false, nil
+		return domain.ConfigCenterUserConfig{}, false, fmt.Errorf("user config for %q is corrupted: %w", identity, uErr)
 	}
 	return domain.ConfigCenterUserConfig{Identity: identity, Config: cfg, UpdatedAt: updatedAt}, true, nil
 }
@@ -172,7 +175,9 @@ func (s *Store) ListConfigCenterUserConfigs() ([]domain.ConfigCenterUserConfig, 
 			return nil, sErr
 		}
 		u.Config = map[string]any{}
-		_ = json.Unmarshal([]byte(raw), &u.Config)
+		if uErr := json.Unmarshal([]byte(raw), &u.Config); uErr != nil {
+			return nil, fmt.Errorf("user config for %q is corrupted: %w", u.Identity, uErr)
+		}
 		out = append(out, u)
 	}
 	return out, rows.Err()

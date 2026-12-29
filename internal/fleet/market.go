@@ -68,7 +68,23 @@ func (s *Service) MarketBaseURL() string {
 
 // MarketSourceURLs returns the market source address per kind.
 func (s *Service) MarketSourceURLs() map[string]string {
-	base := s.MarketBaseURL()
+	return marketSourceURLsWithBase(s.MarketBaseURL())
+}
+
+// HostedMarketSourceURLs is the URL set served to nodes through the config
+// center bootstrap. Unlike same-host tenants, external nodes cannot reach
+// loopback, so the config center's public URL wins over the loopback fallback.
+func (s *Service) HostedMarketSourceURLs() map[string]string {
+	if base := strings.TrimSpace(s.Cfg.Market.BaseURL); base != "" {
+		return marketSourceURLsWithBase(strings.TrimRight(base, "/"))
+	}
+	if st := s.Settings(); strings.TrimSpace(st.ConfigCenterPublicURL) != "" {
+		return marketSourceURLsWithBase(strings.TrimRight(strings.TrimSpace(st.ConfigCenterPublicURL), "/"))
+	}
+	return s.MarketSourceURLs()
+}
+
+func marketSourceURLsWithBase(base string) map[string]string {
 	return map[string]string{
 		domain.MarketKindApps:   base + "/market/apps/index.json",
 		domain.MarketKindSkills: base + "/market/skills/index.json",
@@ -93,12 +109,15 @@ func (s *Service) MarketDir() string {
 // applyMarketSources merges the platform's own market source into a tenant's
 // config, preserving any sources the tenant added by hand.
 func (s *Service) applyMarketSources(cfg map[string]any) {
+	s.applyMarketSourcesWithURLs(cfg, s.MarketSourceURLs())
+}
+
+func (s *Service) applyMarketSourcesWithURLs(cfg map[string]any, urls map[string]string) {
 	markets, ok := cfg["markets"].(map[string]any)
 	if !ok {
 		markets = map[string]any{}
 		cfg["markets"] = markets
 	}
-	urls := s.MarketSourceURLs()
 	types := MarketSourceTypes()
 	for _, kind := range []string{domain.MarketKindApps, domain.MarketKindSkills, domain.MarketKindMCP} {
 		kc, ok := markets[kind].(map[string]any)

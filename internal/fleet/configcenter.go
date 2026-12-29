@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,6 +12,8 @@ import (
 	"syscall"
 
 	"clawbench-fleet/internal/domain"
+
+	"golang.org/x/sys/unix"
 )
 
 // ConfigCenterURL is the address written into managed instances' startup
@@ -80,15 +83,24 @@ func systemdQuoteArg(v string) string {
 // instance also takes this lock.
 func (s *Service) lockTenantConfig(t *domain.Tenant) (func(), error) {
 	dir := filepath.Dir(s.tenantConfigPath(t))
-	lockPath := filepath.Join(dir, ".config.lock")
-	// The directory is tenant-writable, so the lock file path is attacker
-	// controlled. Refuse symlinks (O_NOFOLLOW) and verify the opened fd is a
-	// private regular file before handing ownership to the tenant; chown/chmod
-	// go through the fd, never the path, so a swapped path cannot redirect them.
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
+	// The directory chain is tenant-writable, so the lock file path is
+	// attacker controlled. Resolve the whole directory with RESOLVE_NO_SYMLINKS
+	// (rejecting symlinks in any component, not just the final one), then open
+	// the lock file relative to that directory fd with O_NOFOLLOW. Ownership and
+	// mode changes go through the fd, never the path.
+	dirFD, err := unix.Openat2(unix.AT_FDCWD, dir, &unix.OpenHow{
+		Flags:   uint64(unix.O_RDONLY | unix.O_DIRECTORY | unix.O_CLOEXEC),
+		Resolve: unix.RESOLVE_NO_SYMLINKS,
+	})
+	if err != nil {
+		return nil, fmt.Errorf("open config directory: %w", err)
+	}
+	defer func() { _ = unix.Close(dirFD) }()
+	fd, err := unix.Openat(dirFD, ".config.lock", unix.O_CREAT|unix.O_RDWR|unix.O_NOFOLLOW|unix.O_CLOEXEC, 0o600)
 	if err != nil {
 		return nil, err
 	}
+	f := os.NewFile(uintptr(fd), filepath.Join(dir, ".config.lock"))
 	info, err := f.Stat()
 	if err != nil {
 		_ = f.Close()
@@ -127,7 +139,7 @@ func (s *Service) lockTenantConfig(t *domain.Tenant) (func(), error) {
 // tenant's config.yaml: now the config center serves the same sources to all
 // pulling instances.
 func (s *Service) MergeHostedMarkets(cfg map[string]any) {
-	s.applyMarketSources(cfg)
+	s.applyMarketSourcesWithURLs(cfg, s.HostedMarketSourceURLs())
 }
 
 // ApplyConfigCenterUnitsAsync rewrites the systemd unit (and restarts running
@@ -139,7 +151,7 @@ func (s *Service) ApplyConfigCenterUnitsAsync(ctx context.Context, ac AuditConte
 		return nil, err
 	}
 	if len(targets) == 0 {
-		return nil, errors.New("没有需要更新启动参数的实例")
+		return nil, nil
 	}
 	job, err := s.Store.CreateJob("configcenter", "{}", len(targets))
 	if err != nil {

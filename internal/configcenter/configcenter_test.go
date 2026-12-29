@@ -34,12 +34,48 @@ func TestValidateConfigRejectsProtectedAndUnknown(t *testing.T) {
 		}
 	}
 	good := map[string]any{
-		"auth":    map[string]any{"enterprise": map[string]any{"enabled": true, "kind": "oidc"}},
+		"auth": map[string]any{"enterprise": map[string]any{
+			"enabled": true, "kind": "oidc",
+			"oidc": map[string]any{
+				"issuer": "https://idp.example.com", "client_id": "id", "client_secret": "secret",
+			},
+		}},
 		"markets": map[string]any{"apps": map[string]any{"sources": []any{map[string]any{"id": "x"}}}},
 		"tts":     map[string]any{"engine": "openai"},
 	}
 	if err := ValidateConfig(good); err != nil {
 		t.Fatalf("good config rejected: %v", err)
+	}
+}
+
+func TestValidateConfigRejectsWrongTypesAndBadEnterpriseAuth(t *testing.T) {
+	bad := []map[string]any{
+		{"chat": map[string]any{"page_size": "abc"}},
+		{"chat": []any{}},
+		{"markets": map[string]any{"apps": map[string]any{"sources": map[string]any{"id": "x"}}}},
+		{"webhook": map[string]any{"headers": map[string]any{"X-A": "b"}}},
+		{"chat": map[string]any{"page_size": 1.5}},
+		{"auth": map[string]any{"enterprise": map[string]any{"enabled": true, "kind": "oidc"}}},
+		{"auth": map[string]any{"enterprise": map[string]any{"enabled": true, "kind": "ldap", "ldap": map[string]any{"url": "https://x", "base_dn": "dc=x"}}}},
+		{"tls": map[string]any{"cert_dir": "/x"}},
+	}
+	for i, cfg := range bad {
+		if err := ValidateConfig(cfg); err == nil {
+			t.Fatalf("case %d should be rejected: %+v", i, cfg)
+		}
+	}
+	good := map[string]any{
+		"welcome_dismissed": true,
+		"forge":             map[string]any{"credentials": map[string]any{"github.com": "tok"}},
+		"mcp": map[string]any{"servers": []any{map[string]any{
+			"name": "srv", "command": "npx", "env": map[string]any{"FOO": "bar"},
+		}}},
+	}
+	if err := ValidateConfig(good); err != nil {
+		t.Fatalf("good config rejected: %v", err)
+	}
+	if err := ValidateConfig(map[string]any{"tls": map[string]any{"cert_dir": "/x"}}); err == nil || !strings.Contains(err.Error(), "tls.cert_dir") {
+		t.Fatalf("protected nested error should name tls.cert_dir, got %v", err)
 	}
 }
 
@@ -68,6 +104,63 @@ func TestValidateConfigRejectsNullNestedAndBadArrays(t *testing.T) {
 	}
 	if err := ValidateConfig(good); err != nil {
 		t.Fatalf("good nested config rejected: %v", err)
+	}
+}
+
+func TestDefaultUserConfigFallback(t *testing.T) {
+	svc := New(newStore(t))
+	if err := svc.SetUserConfig("default", map[string]any{"chat": map[string]any{"page_size": 30}}); err != nil {
+		t.Fatal(err)
+	}
+	u, ok, err := svc.UserConfig("bob")
+	if err != nil || !ok {
+		t.Fatalf("bob should get default config: ok=%v err=%v", ok, err)
+	}
+	if u.Config["chat"].(map[string]any)["page_size"].(float64) != 30 {
+		t.Fatalf("default config = %+v", u.Config)
+	}
+	if err := svc.SetUserConfig("alice", map[string]any{"chat": map[string]any{"page_size": 99}}); err != nil {
+		t.Fatal(err)
+	}
+	ua, _, _ := svc.UserConfig("alice")
+	if ua.Config["chat"].(map[string]any)["page_size"].(float64) != 99 {
+		t.Fatalf("specific config should win: %+v", ua.Config)
+	}
+	if err := svc.DeleteUserConfig("alice"); err != nil {
+		t.Fatal(err)
+	}
+	ua, _, _ = svc.UserConfig("alice")
+	if ua.Config["chat"].(map[string]any)["page_size"].(float64) != 30 {
+		t.Fatalf("deleted user should fall back to default: %+v", ua.Config)
+	}
+}
+
+func TestMigrateLegacySkipsBadEntries(t *testing.T) {
+	st := newStore(t)
+	entries := []domain.ConfigEntry{
+		{Key: "chat.page_size", Value: "25"},
+		{Key: "chat.page_sizee", Value: "1"}, // typo: skip, do not block
+	}
+	if err := st.SaveTenantConfig(entries); err != nil {
+		t.Fatal(err)
+	}
+	svc := New(st)
+	if err := svc.MigrateLegacyTenantConfig(true); err != nil {
+		t.Fatal(err)
+	}
+	draft, _, err := svc.Draft()
+	if err != nil {
+		t.Fatal(err)
+	}
+	chat, _ := draft["chat"].(map[string]any)
+	if chat == nil || chat["page_size"] == nil {
+		t.Fatalf("valid entry not migrated: %+v", draft)
+	}
+	if _, bad := chat["page_sizee"]; bad {
+		t.Fatalf("bad entry migrated: %+v", chat)
+	}
+	if left, _ := st.LoadTenantConfig(); len(left) != 0 {
+		t.Fatalf("legacy rows not cleared: %+v", left)
 	}
 }
 

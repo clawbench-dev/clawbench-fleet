@@ -2,12 +2,12 @@ package httpapi
 
 import (
 	"io/fs"
+	"log"
 	"mime"
 	"net/http"
 	"path"
 	"strings"
 
-	"clawbench-fleet/internal/domain"
 	"clawbench-fleet/internal/store"
 	"clawbench-fleet/internal/version"
 	"clawbench-fleet/internal/web"
@@ -68,9 +68,20 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	prevURL := s.svc.ConfigCenterURL()
+	prevHost := s.svc.Settings().HostConfigCenter
 	if err := s.svc.UpdateSettings(next); err != nil {
 		writeServiceErr(w, err)
 		return
+	}
+	if next.HostConfigCenter && !prevHost {
+		// Turning the config center on at runtime must migrate the old unified
+		// config now, not wait for the next process restart.
+		if migErr := s.cc.MigrateLegacyTenantConfig(true); migErr != nil {
+			log.Printf("warning: config center migration: %v", migErr)
+		}
+		if refErr := s.svc.RefreshTenantConfig(); refErr != nil {
+			log.Printf("warning: reload tenant config cache: %v", refErr)
+		}
 	}
 	if s.svc.ConfigCenterURL() != prevURL {
 		if _, jobErr := s.svc.ApplyConfigCenterUnitsAsync(r.Context(), auditCtx(r)); jobErr != nil {
@@ -111,20 +122,8 @@ func (s *Server) handleApplyConfig(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) handleUpdateTenantConfig(w http.ResponseWriter, r *http.Request) {
-	var body struct {
-		Entries []domain.ConfigEntry `json:"entries"`
-	}
-	if !decodeJSON(w, r, &body) {
-		return
-	}
-	if err := s.svc.UpdateTenantConfig(body.Entries); err != nil {
-		writeServiceErr(w, err)
-		return
-	}
-	s.svc.Audit(auditCtx(r), "settings.update", nil, map[string]any{
-		"tenant_config": len(body.Entries),
-	}, nil)
-	writeJSON(w, http.StatusOK, map[string]any{"tenant_config": s.svc.TenantConfig()})
+	writeErr(w, http.StatusGone, "tenant_config_retired",
+		"统一配置已迁移到企业配置中心，请在「设置 → 企业配置中心」维护企业配置")
 }
 
 func (s *Server) handleCertInfo(w http.ResponseWriter, r *http.Request) {
@@ -198,6 +197,10 @@ func (s *Server) handleApplyConfigCenter(w http.ResponseWriter, r *http.Request)
 	job, err := s.svc.ApplyConfigCenterUnitsAsync(r.Context(), auditCtx(r))
 	if err != nil {
 		writeServiceErr(w, err)
+		return
+	}
+	if job == nil {
+		writeErr(w, http.StatusBadRequest, "no_targets", "没有需要更新启动参数的实例")
 		return
 	}
 	writeJSON(w, http.StatusAccepted, map[string]any{fieldJob: job})

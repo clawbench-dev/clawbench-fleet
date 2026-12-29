@@ -2,6 +2,8 @@ package configcenter
 
 import (
 	"errors"
+	"log"
+	"sort"
 	"strings"
 
 	"clawbench-fleet/internal/domain"
@@ -87,12 +89,30 @@ func (s *Service) Rollback(version int, actor string) (domain.ConfigCenterVersio
 	return s.Store.InsertConfigCenterVersion(v.Config, actor, "回滚到版本 "+itoa(version))
 }
 
+// DefaultIdentity is the reserved per-user config row applied to identities
+// that have no specific override (design §4.6: 默认（无专属配置的用户）).
+const DefaultIdentity = "default"
+
 func (s *Service) UserConfig(identity string) (domain.ConfigCenterUserConfig, bool, error) {
 	identity = strings.TrimSpace(identity)
 	if identity == "" {
 		return domain.ConfigCenterUserConfig{}, false, nil
 	}
-	return s.Store.LoadConfigCenterUserConfig(identity)
+	u, ok, err := s.Store.LoadConfigCenterUserConfig(identity)
+	if err != nil {
+		return domain.ConfigCenterUserConfig{}, false, err
+	}
+	if ok || identity == DefaultIdentity {
+		return u, ok, nil
+	}
+	def, ok, err := s.Store.LoadConfigCenterUserConfig(DefaultIdentity)
+	if err != nil {
+		return domain.ConfigCenterUserConfig{}, false, err
+	}
+	if !ok {
+		return domain.ConfigCenterUserConfig{}, false, nil
+	}
+	return domain.ConfigCenterUserConfig{Identity: identity, Config: def.Config, UpdatedAt: def.UpdatedAt}, true, nil
 }
 
 func (s *Service) SetUserConfig(identity string, cfg map[string]any) error {
@@ -137,14 +157,37 @@ func (s *Service) MigrateLegacyTenantConfig(hostConfigCenter bool) error {
 	if len(draft) > 0 {
 		return nil
 	}
-	cfg := LegacyEntriesToConfig(entries)
-	// Drop protected keys silently: the old table allowed any non-reserved
-	// key, and a local-only key must not block the migration.
-	stripProtected(cfg, "")
-	if len(cfg) > 0 {
-		if err := ValidateConfig(cfg); err != nil {
-			return err
+	// Migrate entry by entry: a stale/typo key from the old free-form table
+	// must not block the valid entries from moving. Protected keys are dropped
+	// silently; structurally invalid entries are logged and skipped.
+	cfg := map[string]any{}
+	for _, e := range entries {
+		key := strings.TrimSpace(e.Key)
+		if key == "" || isProtectedPath(key) {
+			continue
 		}
+		single := map[string]any{}
+		setPath(single, strings.Split(key, "."), parseValue(e.Value))
+		if err := validateConfigStructure(single); err != nil {
+			log.Printf("config center migration: skipping %q: %v", key, err)
+			continue
+		}
+		setPath(cfg, strings.Split(key, "."), parseValue(e.Value))
+	}
+	// Cross-field semantic validation is per top-level section so one bad
+	// section (e.g. an incomplete auth.enterprise) does not discard the rest.
+	topKeys := make([]string, 0, len(cfg))
+	for k := range cfg {
+		topKeys = append(topKeys, k)
+	}
+	sort.Strings(topKeys)
+	for _, k := range topKeys {
+		if err := ValidateConfig(map[string]any{k: cfg[k]}); err != nil {
+			log.Printf("config center migration: skipping section %q: %v", k, err)
+			delete(cfg, k)
+		}
+	}
+	if len(cfg) > 0 {
 		if err := s.Store.SaveConfigCenterDraft(cfg); err != nil {
 			return err
 		}

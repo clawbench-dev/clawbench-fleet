@@ -421,6 +421,19 @@ func (s *Service) TenantConfig() []domain.ConfigEntry {
 	return out
 }
 
+// RefreshTenantConfig reloads the legacy unified-config cache from the store
+// without writing anything (used after a runtime migration).
+func (s *Service) RefreshTenantConfig() error {
+	entries, err := s.Store.LoadTenantConfig()
+	if err != nil {
+		return err
+	}
+	s.configMu.Lock()
+	s.tenantConfig = entries
+	s.configMu.Unlock()
+	return nil
+}
+
 // UpdateTenantConfig validates and saves the unified config. Nothing is pushed
 // to instances here: a push restarts running instances, so it is a separate,
 // explicit step.
@@ -613,18 +626,19 @@ func (s *Service) writeTenantConfig(t *domain.Tenant, password string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
-	if err := s.ownTenantDataDir(t); err != nil {
-		return err
-	}
 	// Share the config lock with Clawbench (internal/cfgwrite): the instance
 	// writes enterprise fields from the config center while the platform
 	// writes local fields, and an unlocked read-modify-write would drop one
-	// side's changes.
+	// side's changes. Take it before any root chown/write so a tenant-controlled
+	// symlinked config directory is rejected first.
 	unlock, lockErr := s.lockTenantConfig(t)
 	if lockErr != nil {
 		return lockErr
 	}
 	defer unlock()
+	if err := s.ownTenantDataDir(t); err != nil {
+		return err
+	}
 	cfg := readTenantConfig(path)
 	cfg["port"] = t.Port
 	cfg["host"] = "0.0.0.0"

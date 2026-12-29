@@ -2,8 +2,11 @@ package configcenter
 
 import (
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
+	"net/url"
 	"sort"
 	"strings"
 
@@ -25,57 +28,29 @@ var protectedKeys = []string{
 	"auth.enterprise.identity",
 }
 
-// allowedTopLevel mirrors the sections of Clawbench's config.yaml that an
-// enterprise may set. A typo here would otherwise reach every instance and
-// stop it from starting, so unknown top-level keys are rejected at publish
-// time.
-var allowedTopLevel = map[string]bool{
-	"log_level": true, "default_agent": true, "language": true, "log_max_days": true,
-	"fonts": true, "appearance": true, "upload": true, "user": true, "auth": true,
-	"chat": true, "session": true, "recent_projects": true, "tts": true, "stt": true,
-	"helper_model": true, "summarize": true, "meeting": true, "live": true,
-	"app_idle_stop_minutes": true, "rag": true, "kb": true, "terminal": true,
-	"dingtalk": true, "feishu": true, "wechat": true, "webhook": true, "push_mode": true,
-	"file_search": true, "git_history": true, "forge": true, "mail": true, "tasks": true,
-	"share": true, "skills": true, "self_improve": true, "usage_meter": true,
-	"drawio": true, "webdav": true, "pdftrans": true, "browser": true, "todo": true,
-	"workflow": true, "mcp": true, "markets": true, "shell_env": true,
-}
-
-// clawbenchKeysData is the flattened key snapshot of Clawbench's config
-// model (copied from internal/cfgmigrate/testdata/config_keys.txt). Publishing
-// a key Clawbench does not know would make every pulling instance fail to
-// start, so the nested structure is checked against the same key set here.
+// clawbenchSchemaJSON is generated from ClawBench's model.Config by reflection
+// (yaml tags -> JSON schema: object/array/string/boolean/integer/number). It
+// carries the field names and value types, so publishing a key ClawBench
+// cannot decode (unknown nested key, string for an int, object for an array)
+// is rejected here instead of stopping every pulling instance at startup.
 //
-//go:embed clawbench_keys.txt
-var clawbenchKeysData string
+// Regenerate when ClawBench's config model changes.
+//
+//go:embed clawbench_schema.json
+var clawbenchSchemaJSON []byte
 
-var (
-	knownLeaves     = map[string]bool{}
-	knownContainers = map[string]bool{}
-)
-
-// freeFormStringMaps are the paths whose object keys are user data (env vars,
-// HTTP headers, host maps), not config field names.
-var freeFormStringMaps = map[string]bool{
-	"mcp.servers.env":     true,
-	"mcp.servers.headers": true,
-	"webhook.headers":     true,
-	"forge.schemes":       true,
-	"forge.platforms":     true,
+type schemaNode struct {
+	Type                 string                 `json:"type"`
+	Properties           map[string]*schemaNode `json:"properties"`
+	Items                *schemaNode            `json:"items"`
+	AdditionalProperties *schemaNode            `json:"additionalProperties"`
 }
+
+var configSchema *schemaNode
 
 func init() {
-	for _, line := range strings.Split(clawbenchKeysData, "\n") {
-		k := strings.TrimSpace(line)
-		if k == "" {
-			continue
-		}
-		knownLeaves[k] = true
-		parts := strings.Split(k, ".")
-		for i := 1; i < len(parts); i++ {
-			knownContainers[strings.Join(parts[:i], ".")] = true
-		}
+	if err := json.Unmarshal(clawbenchSchemaJSON, &configSchema); err != nil {
+		panic("configcenter: invalid clawbench schema: " + err.Error())
 	}
 }
 
@@ -91,6 +66,13 @@ func isProtectedPath(path string) bool {
 // ValidateConfig checks a nested enterprise config object before it is saved
 // or published.
 func ValidateConfig(cfg map[string]any) error {
+	if err := validateConfigStructure(cfg); err != nil {
+		return err
+	}
+	return validateEnterpriseAuth(cfg)
+}
+
+func validateConfigStructure(cfg map[string]any) error {
 	if cfg == nil {
 		return errors.New("配置不能为空")
 	}
@@ -103,80 +85,195 @@ func ValidateConfig(cfg map[string]any) error {
 		if isProtectedPath(k) {
 			return fmt.Errorf("配置项 %q 由每台实例自己维护，不能在配置中心覆盖", k)
 		}
-		if !allowedTopLevel[k] {
+		prop, ok := configSchema.Properties[k]
+		if !ok {
 			return fmt.Errorf("未知的配置项 %q，请检查是否写错", k)
 		}
-		if err := validateNested(k, cfg[k]); err != nil {
+		if err := validateNode(k, cfg[k], prop); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-func validateNested(path string, v any) error {
-	switch val := v.(type) {
-	case map[string]any:
-		if freeFormStringMaps[path] {
-			for k, child := range val {
-				if _, ok := child.(string); !ok {
-					return fmt.Errorf("配置项 %q 的值必须是字符串", path+"."+k)
-				}
-			}
-			return nil
+func validateNode(path string, v any, schema *schemaNode) error {
+	if isProtectedPath(path) {
+		return fmt.Errorf("配置项 %q 由每台实例自己维护，不能在配置中心覆盖", path)
+	}
+	if v == nil {
+		return fmt.Errorf("配置项 %q 的值不能为空（null）", path)
+	}
+	if schema == nil || schema.Type == "" {
+		return nil
+	}
+	switch schema.Type {
+	case "object":
+		m, ok := v.(map[string]any)
+		if !ok {
+			return fmt.Errorf("配置项 %q 必须是对象", path)
 		}
-		if path == "helper_model.tasks" {
-			// Keyed by scene id (dynamic), each value carries only the two
-			// bindable fields.
-			for scene, raw := range val {
-				child, ok := raw.(map[string]any)
-				if !ok {
-					return fmt.Errorf("配置项 %q 必须是对象", "helper_model.tasks."+scene)
-				}
-				for k, cv := range child {
-					if k != "model" && k != "provider_id" {
-						return fmt.Errorf("未知的配置项 %q", "helper_model.tasks."+scene+"."+k)
-					}
-					if err := validateNested("helper_model.tasks."+k, cv); err != nil {
-						return err
-					}
-				}
-			}
-			return nil
+		keys := make([]string, 0, len(m))
+		for k := range m {
+			keys = append(keys, k)
 		}
-		if !knownContainers[path] && !knownLeaves[path] {
-			return fmt.Errorf("未知的配置项 %q", path)
-		}
-		for k, child := range val {
+		sort.Strings(keys)
+		for _, k := range keys {
 			next := path + "." + k
 			if isProtectedPath(next) {
 				return fmt.Errorf("配置项 %q 由每台实例自己维护，不能在配置中心覆盖", next)
 			}
-			if err := validateNested(next, child); err != nil {
+			if prop, ok := schema.Properties[k]; ok {
+				if err := validateNode(next, m[k], prop); err != nil {
+					return err
+				}
+				continue
+			}
+			if schema.AdditionalProperties != nil {
+				if err := validateNode(next, m[k], schema.AdditionalProperties); err != nil {
+					return err
+				}
+				continue
+			}
+			return fmt.Errorf("未知的配置项 %q", next)
+		}
+	case "array":
+		arr, ok := v.([]any)
+		if !ok {
+			return fmt.Errorf("配置项 %q 必须是数组", path)
+		}
+		for _, item := range arr {
+			if err := validateNode(path, item, schema.Items); err != nil {
 				return err
 			}
 		}
-	case []any:
-		if !knownLeaves[path] && !knownContainers[path] {
-			return fmt.Errorf("未知的配置项 %q", path)
+	case "string":
+		if _, ok := v.(string); !ok {
+			return fmt.Errorf("配置项 %q 必须是字符串", path)
 		}
-		for _, item := range val {
-			if err := validateNested(path, item); err != nil {
-				return err
-			}
+	case "boolean":
+		if _, ok := v.(bool); !ok {
+			return fmt.Errorf("配置项 %q 必须是布尔值", path)
 		}
-	case string, bool, float64, int, int64:
-		if !knownLeaves[path] {
-			if knownContainers[path] {
-				return fmt.Errorf("配置项 %q 必须是对象", path)
-			}
-			return fmt.Errorf("未知的配置项 %q", path)
+	case "integer":
+		n, ok := numberValue(v)
+		if !ok || n != math.Trunc(n) {
+			return fmt.Errorf("配置项 %q 必须是整数", path)
 		}
-	case nil:
-		return fmt.Errorf("配置项 %q 的值不能为空（null）", path)
+	case "number":
+		if _, ok := numberValue(v); !ok {
+			return fmt.Errorf("配置项 %q 必须是数字", path)
+		}
 	default:
 		return fmt.Errorf("配置项 %q 的值类型不支持", path)
 	}
 	return nil
+}
+
+func numberValue(v any) (float64, bool) {
+	switch n := v.(type) {
+	case float64:
+		return n, true
+	case float32:
+		return float64(n), true
+	case int:
+		return float64(n), true
+	case int64:
+		return float64(n), true
+	case int32:
+		return float64(n), true
+	default:
+		return 0, false
+	}
+}
+
+// validateEnterpriseAuth mirrors the semantic rules ClawBench applies to
+// auth.enterprise (model.EnterpriseAuthConfig.Validate). Publishing an
+// enabled login block with missing OIDC/LDAP fields would make every pulling
+// node fail its startup check.
+func validateEnterpriseAuth(cfg map[string]any) error {
+	auth, ok := cfg["auth"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	ent, ok := auth["enterprise"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	enabled, _ := ent["enabled"].(bool)
+	if !enabled {
+		return nil
+	}
+	if g, ok := numberValue(ent["offline_grace_days"]); ok && g > 90 {
+		return errors.New("auth.enterprise.offline_grace_days 不能超过 90")
+	}
+	kind, _ := ent["kind"].(string)
+	kind = strings.TrimSpace(kind)
+	if kind == "" {
+		kind = "ldap"
+	}
+	switch kind {
+	case "ldap":
+		ldap, _ := ent["ldap"].(map[string]any)
+		urlStr, _ := ldap["url"].(string)
+		u, err := url.Parse(strings.TrimSpace(urlStr))
+		if err != nil || u.Host == "" {
+			return errors.New("auth.enterprise.ldap.url 必填（ldap://host:389 或 ldaps://host:636）")
+		}
+		if u.Scheme != "ldap" && u.Scheme != "ldaps" {
+			return errors.New("auth.enterprise.ldap.url 协议必须是 ldap 或 ldaps")
+		}
+		baseDN, _ := ldap["base_dn"].(string)
+		if strings.TrimSpace(baseDN) == "" {
+			return errors.New("auth.enterprise.ldap.base_dn 必填")
+		}
+		filter, _ := ldap["user_filter"].(string)
+		filter = strings.TrimSpace(filter)
+		if filter == "" {
+			filter = "(sAMAccountName={{username}})"
+		}
+		if !strings.Contains(filter, "{{username}}") {
+			return errors.New("auth.enterprise.ldap.user_filter 必须包含 {{username}}")
+		}
+		startTLS, _ := ldap["start_tls"].(bool)
+		if startTLS && u.Scheme == "ldaps" {
+			return errors.New("auth.enterprise.ldap.start_tls 不能与 ldaps:// 同时使用")
+		}
+	case "oidc":
+		oidc, _ := ent["oidc"].(map[string]any)
+		issuer, _ := oidc["issuer"].(string)
+		u, err := url.Parse(strings.TrimSpace(issuer))
+		if err != nil || u.Host == "" {
+			return errors.New("auth.enterprise.oidc.issuer 必填")
+		}
+		if u.Scheme != "https" && !(u.Scheme == "http" && isLoopbackHost(u.Hostname())) {
+			return errors.New("auth.enterprise.oidc.issuer 必须是 https")
+		}
+		clientID, _ := oidc["client_id"].(string)
+		if strings.TrimSpace(clientID) == "" {
+			return errors.New("auth.enterprise.oidc.client_id 必填")
+		}
+		clientSecret, _ := oidc["client_secret"].(string)
+		if strings.TrimSpace(clientSecret) == "" {
+			return errors.New("auth.enterprise.oidc.client_secret 必填")
+		}
+		if redirect, _ := oidc["redirect_url"].(string); strings.TrimSpace(redirect) != "" {
+			cb, err := url.Parse(strings.TrimSpace(redirect))
+			if err != nil || cb.Host == "" || (cb.Scheme != "http" && cb.Scheme != "https") {
+				return errors.New("auth.enterprise.oidc.redirect_url 必须是绝对的 http(s) 地址")
+			}
+		}
+	default:
+		return fmt.Errorf("auth.enterprise.kind 只能是 ldap 或 oidc，收到 %q", kind)
+	}
+	return nil
+}
+
+func isLoopbackHost(host string) bool {
+	switch host {
+	case "localhost", "127.0.0.1", "::1":
+		return true
+	}
+	return false
 }
 
 // LegacyEntriesToConfig converts the old flat dotted key/value list into a

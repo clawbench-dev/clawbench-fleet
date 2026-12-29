@@ -95,6 +95,52 @@ func TestLockTenantConfigRejectsSymlink(t *testing.T) {
 	}
 }
 
+func TestMergeHostedMarketsUsesPublicURL(t *testing.T) {
+	svc := newService(t)
+	st := svc.Settings()
+	st.HostConfigCenter = true
+	st.ConfigCenterPublicURL = "https://fleet.example.com:30000"
+	if err := svc.UpdateSettings(st); err != nil {
+		t.Fatal(err)
+	}
+	cfg := map[string]any{}
+	svc.MergeHostedMarkets(cfg)
+	mcp := cfg["markets"].(map[string]any)["mcp"].(map[string]any)
+	sources := mcp["sources"].([]any)
+	found := false
+	for _, raw := range sources {
+		src := raw.(map[string]any)
+		if src["id"] == "fleet" {
+			found = true
+			if src["url"] != "https://fleet.example.com:30000/market/mcp" {
+				t.Fatalf("hosted market url = %v", src["url"])
+			}
+		}
+	}
+	if !found {
+		t.Fatalf("hosted mcp source missing: %+v", sources)
+	}
+}
+
+func TestLockTenantConfigRejectsSymlinkedParentDir(t *testing.T) {
+	svc := newService(t)
+	base := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "outside")
+	if err := os.MkdirAll(outside, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(outside, filepath.Join(base, "config")); err != nil {
+		t.Fatal(err)
+	}
+	tenant := &domain.Tenant{ID: 1, Username: "alice", DataDir: base}
+	if _, err := svc.lockTenantConfig(tenant); err == nil {
+		t.Fatal("symlinked config directory should be rejected")
+	}
+	if _, err := os.Stat(filepath.Join(outside, ".config.lock")); !os.IsNotExist(err) {
+		t.Fatalf("lock file created outside tenant dir: %v", err)
+	}
+}
+
 func TestApplyConfigCenterUnitsDetachesRequestContext(t *testing.T) {
 	svc := newService(t)
 	createRunning(t, svc, "alice")
