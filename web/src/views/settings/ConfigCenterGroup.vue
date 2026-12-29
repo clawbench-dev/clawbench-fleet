@@ -7,12 +7,15 @@ import {
   centerLoadError,
   centerLoaded,
   centerLoading,
+  centerMeta,
   clearUserForm,
   draftDirty,
   draftText,
   markUserSaved,
   note,
+  noteDirty,
   savedDraftText,
+  savedNote,
   setDraftText,
   userDirty,
   userIdentity,
@@ -22,7 +25,7 @@ import {
   type UserRow,
   type VersionRow,
 } from './configCenterState'
-import { parseJSONObject } from './configCenterUtils'
+import { mergeOIDCIntoDraft, oidcFormFromDraft, parseJSONObject, type OIDCForm } from './configCenterUtils'
 import { api, errorMessage } from '../../api'
 import { toast } from '../../stores/toast'
 
@@ -38,6 +41,43 @@ const deleteBusy = ref('')
 const confirmState = ref<{ title: string; message: string; action: () => Promise<void> } | null>(null)
 const confirmBusy = ref(false)
 
+const oidcForm = ref<OIDCForm>({
+  enabled: false,
+  default: false,
+  issuer: '',
+  clientId: '',
+  clientSecret: '',
+  scopes: '',
+  redirectUrl: '',
+  claimDisplayName: '',
+  claimEmail: '',
+  claimDepartment: '',
+  claimEmployeeId: '',
+  claimTitle: '',
+})
+
+function syncOIDCFromDraft() {
+  try {
+    const v = JSON.parse(draftText.value || '{}')
+    if (v && typeof v === 'object' && !Array.isArray(v)) {
+      oidcForm.value = oidcFormFromDraft(v as Record<string, unknown>)
+    }
+  } catch {
+    // Keep the form as-is while the JSON is mid-edit/invalid.
+  }
+}
+
+function applyOIDCToDraft() {
+  const parsed = parseJSONObject(draftText.value, '企业配置')
+  if (!parsed.ok) {
+    toast(parsed.error, 'error')
+    return
+  }
+  const next = mergeOIDCIntoDraft(parsed.value, oidcForm.value)
+  draftText.value = JSON.stringify(next, null, 2)
+  toast('企业登录参数已写入草稿，保存或发布后生效', 'success')
+}
+
 async function save() {
   const err = await saveGroup('config-center')
   if (err) toast(err, 'error')
@@ -47,19 +87,26 @@ async function loadCenter(forceDraft = false) {
   centerLoading.value = true
   centerLoadError.value = ''
   try {
-    // The three reads are independent: run them together so a slow one does
-    // not serialize the page.
-    const [draft, vs, us] = await Promise.all([
+    // The reads are independent: run them together so a slow one does not
+    // serialize the page.
+    const [draft, vs, us, meta] = await Promise.all([
       api.get<{ config: Record<string, unknown> }>('/config-center/admin/draft'),
       api.get<{ versions: VersionRow[] }>('/config-center/admin/versions'),
       api.get<{ users: UserRow[] }>('/config-center/admin/users'),
+      api.get<{ host_config_center: boolean; config_center_public_url: string; tenant_config_center_url: string; effective_config_center_url: string; current_version: number }>('/config-center/admin/meta'),
     ])
     // Never overwrite an unsaved draft edit with the server's old copy.
     if (forceDraft || !draftDirty.value) {
       setDraftText(JSON.stringify(draft.config || {}, null, 2))
+      if (forceDraft) {
+        note.value = ''
+        savedNote.value = ''
+      }
     }
     versions.value = vs.versions || []
     users.value = us.users || []
+    centerMeta.value = meta
+    syncOIDCFromDraft()
     centerLoaded.value = true
   } catch (e) {
     centerLoaded.value = false
@@ -126,6 +173,7 @@ function publish() {
       await api.post('/config-center/admin/publish', { config: cfg, note: note.value })
       toast('已发布新版本', 'success')
       note.value = ''
+      savedNote.value = ''
       await loadCenter(true)
     } catch (e) {
       toast(errorMessage(e, '发布失败'), 'error')
@@ -151,7 +199,23 @@ function rollback(v: number) {
 }
 
 function editUser(u: UserRow) {
-  markUserSaved(u.identity, JSON.stringify(u.config || {}, null, 2))
+  const apply = () => markUserSaved(u.identity, JSON.stringify(u.config || {}, null, 2))
+  if (userDirty.value) {
+    askConfirm('覆盖未保存的用户配置', '当前用户配置有未保存的修改，切换编辑会丢弃这些修改。', async () => {
+      apply()
+    })
+    return
+  }
+  apply()
+}
+
+function editDefaultUser() {
+  const existing = users.value.find((u) => u.identity === 'default')
+  editUser(existing || { identity: 'default', config: {}, updated_at: '' })
+}
+
+function userLabel(identity: string): string {
+  return identity === 'default' ? '默认（无专属配置的用户）' : identity
 }
 
 async function saveUser() {
@@ -179,7 +243,7 @@ async function saveUser() {
 }
 
 function deleteUser(identity: string) {
-  askConfirm(`删除用户配置：${identity}`, `确认删除 ${identity} 的专属配置？该用户登录后会回到企业默认配置。`, async () => {
+  askConfirm(`删除用户配置：${userLabel(identity)}`, `确认删除 ${userLabel(identity)} 的专属配置？`, async () => {
     deleteBusy.value = identity
     try {
       await api.del(`/config-center/admin/users/${encodeURIComponent(identity)}`)
@@ -206,6 +270,10 @@ onMounted(() => loadCenter(false))
         <div>
           <div class="card-title">企业配置中心</div>
           <div class="card-sub">本机是否充当企业配置中心，以及给纳管节点下发的配置中心地址</div>
+        </div>
+        <div v-if="centerMeta" class="small muted-2">
+          {{ centerMeta.host_config_center ? '本机已开启配置中心' : '本机未开启配置中心' }}
+          · 当前发布版本：{{ centerMeta.current_version ? '#' + centerMeta.current_version : '未发布' }}
         </div>
       </div>
       <div class="form-grid">
@@ -262,6 +330,74 @@ onMounted(() => loadCenter(false))
         <textarea v-model="draftText" class="textarea mono" rows="14" spellcheck="false" />
         <div class="row" style="margin-top: 8px">
           <input v-model="note" class="input" placeholder="版本说明（可选）" />
+          <span v-if="noteDirty" class="small" style="color: var(--amber)">说明有未保存修改</span>
+        </div>
+      </div>
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <div class="card-title">企业登录（OIDC）</div>
+            <div class="card-sub">只保存并下发参数，登录由公司外部 OIDC 服务完成；填写后点「写入草稿」再保存/发布</div>
+          </div>
+          <button class="btn btn-sm" type="button" @click="applyOIDCToDraft">写入草稿</button>
+        </div>
+        <div class="form-grid">
+          <div class="field">
+            <label class="row small" style="height: 38px">
+              <input v-model="oidcForm.enabled" class="checkbox" type="checkbox" />
+              启用企业登录
+            </label>
+          </div>
+          <div class="field">
+            <label class="row small" style="height: 38px">
+              <input v-model="oidcForm.default" class="checkbox" type="checkbox" />
+              登录页默认显示企业登录
+            </label>
+          </div>
+          <div class="field">
+            <label>OIDC 服务地址（issuer）</label>
+            <input v-model="oidcForm.issuer" class="input mono" placeholder="https://login.corp.example" />
+          </div>
+          <div class="field">
+            <label>应用 ID（client_id）</label>
+            <input v-model="oidcForm.clientId" class="input mono" />
+          </div>
+          <div class="field">
+            <label>应用密钥（client_secret）</label>
+            <input v-model="oidcForm.clientSecret" class="input mono" type="password" autocomplete="new-password" />
+          </div>
+          <div class="field">
+            <label>授权范围（scopes）</label>
+            <input v-model="oidcForm.scopes" class="input mono" placeholder="openid profile email" />
+          </div>
+          <div class="field">
+            <label>回调地址（redirect_url，可留空）</label>
+            <input v-model="oidcForm.redirectUrl" class="input mono" placeholder="留空则由各节点按当前访问地址自动推导" />
+          </div>
+          <div class="field">
+            <label>显示名 claim</label>
+            <input v-model="oidcForm.claimDisplayName" class="input mono" placeholder="name" />
+          </div>
+          <div class="field">
+            <label>邮箱 claim</label>
+            <input v-model="oidcForm.claimEmail" class="input mono" placeholder="email" />
+          </div>
+          <div class="field">
+            <label>部门 claim</label>
+            <input v-model="oidcForm.claimDepartment" class="input mono" placeholder="department" />
+          </div>
+          <div class="field">
+            <label>工号 claim</label>
+            <input v-model="oidcForm.claimEmployeeId" class="input mono" placeholder="employee_id" />
+          </div>
+          <div class="field">
+            <label>职位 claim</label>
+            <input v-model="oidcForm.claimTitle" class="input mono" placeholder="title" />
+          </div>
+        </div>
+        <div class="small muted-2" style="margin-top: 10px">
+          多节点访问地址不同时建议把回调地址留空，由节点按员工当前访问的地址自动推导；只有单地址反向代理场景才填固定地址。
         </div>
       </div>
 
@@ -302,17 +438,18 @@ onMounted(() => loadCenter(false))
         <div class="card-header">
           <div>
             <div class="card-title">用户级配置</div>
-            <div class="card-sub">登录后按用户身份下发，覆盖企业配置里的同名项</div>
+            <div class="card-sub">登录后按用户身份下发，覆盖企业配置里的同名项；未单独配置的用户使用「默认」配置</div>
           </div>
           <div class="row">
             <span v-if="userDirty" class="small" style="color: var(--amber)">用户配置有未保存修改</span>
+            <button class="btn btn-sm" type="button" @click="editDefaultUser">编辑默认配置</button>
             <button class="btn btn-sm btn-primary" type="button" :disabled="userBusy || confirmBusy" @click="saveUser">保存用户配置</button>
           </div>
         </div>
         <div class="form-grid">
           <div class="field">
-            <label>用户标识（工号 / 用户名 / 邮箱）</label>
-            <input v-model="userIdentity" class="input mono" placeholder="例如 alice 或 10086" />
+            <label>用户标识（按 工号 → 用户名 → 邮箱 顺序匹配；默认配置填 default）</label>
+            <input v-model="userIdentity" class="input mono" placeholder="例如 alice、10086 或 default" />
           </div>
         </div>
         <textarea v-model="userText" class="textarea mono" rows="6" spellcheck="false" style="margin-top: 8px" />
@@ -322,7 +459,7 @@ onMounted(() => loadCenter(false))
           </thead>
           <tbody>
             <tr v-for="u in users" :key="u.identity">
-              <td>{{ u.identity }}</td>
+              <td>{{ userLabel(u.identity) }}</td>
               <td>{{ u.updated_at }}</td>
               <td class="row">
                 <button class="btn btn-ghost btn-sm" type="button" @click="editUser(u)">编辑</button>

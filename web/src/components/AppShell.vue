@@ -18,7 +18,7 @@ import {
 } from 'lucide-vue-next'
 import { api, errorMessage } from '../api'
 import Modal from './Modal.vue'
-import { auth, logout } from '../stores/auth'
+import { auth, clearSession, logout } from '../stores/auth'
 import { toast } from '../stores/toast'
 
 const route = useRoute()
@@ -50,7 +50,7 @@ async function changePassword() {
     })
     toast('密码已修改，请重新登录', 'success')
     pwdOpen.value = false
-    auth.admin = null
+    clearSession()
     router.push('/login')
   } catch (e) {
     toast(errorMessage(e, '修改失败'), 'error')
