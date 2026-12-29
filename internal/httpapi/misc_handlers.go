@@ -67,9 +67,15 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 	if !decodeJSON(w, r, &next) {
 		return
 	}
+	prevURL := s.svc.ConfigCenterURL()
 	if err := s.svc.UpdateSettings(next); err != nil {
 		writeServiceErr(w, err)
 		return
+	}
+	if s.svc.ConfigCenterURL() != prevURL {
+		if job, jobErr := s.svc.ApplyConfigCenterUnitsAsync(r.Context(), auditCtx(r)); jobErr == nil {
+			_ = job
+		}
 	}
 	// Generate the certificate as soon as HTTPS is turned on, so the first
 	// push has something to hand out.
@@ -184,4 +190,13 @@ func (s *Server) serveStatic(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-cache")
 	_, _ = w.Write(data)
+}
+
+func (s *Server) handleApplyConfigCenter(w http.ResponseWriter, r *http.Request) {
+	job, err := s.svc.ApplyConfigCenterUnitsAsync(r.Context(), auditCtx(r))
+	if err != nil {
+		writeServiceErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusAccepted, map[string]any{fieldJob: job})
 }

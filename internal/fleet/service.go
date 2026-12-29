@@ -12,6 +12,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -210,7 +211,43 @@ func validateSettings(s domain.Settings) error {
 	if err := validateTLS(s); err != nil {
 		return err
 	}
+	if err := validateConfigCenterSettings(s); err != nil {
+		return err
+	}
 	return validateRetentionSettings(s)
+}
+
+func validateConfigCenterSettings(s domain.Settings) error {
+	if s.HostConfigCenter {
+		if err := validateReachableURL(s.ConfigCenterPublicURL); err != nil {
+			return fmt.Errorf("企业配置中心对外地址不合法：%w", err)
+		}
+	}
+	if strings.TrimSpace(s.TenantConfigCenterURL) != "" {
+		if err := validateReachableURL(s.TenantConfigCenterURL); err != nil {
+			return fmt.Errorf("给纳管节点下发的配置中心地址不合法：%w", err)
+		}
+	}
+	return nil
+}
+
+// validateReachableURL requires an http(s) URL whose host is not loopback:
+// both employee browsers (OIDC redirect) and other nodes must be able to reach
+// the config center, so 127.0.0.1/localhost would silently break them.
+func validateReachableURL(raw string) error {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return errors.New("不能为空")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return errors.New("必须是 http:// 或 https:// 开头的地址")
+	}
+	host := strings.ToLower(u.Hostname())
+	if host == "" || host == "localhost" || host == "127.0.0.1" || host == "::1" || strings.HasPrefix(host, "127.") {
+		return errors.New("不能填本机回环地址，节点和员工浏览器都要能访问到")
+	}
+	return nil
 }
 
 func validateTLS(s domain.Settings) error {
@@ -541,6 +578,15 @@ func (s *Service) writeTenantConfig(t *domain.Tenant, password string) error {
 	if err := s.ownTenantDataDir(t); err != nil {
 		return err
 	}
+	// Share the config lock with Clawbench (internal/cfgwrite): the instance
+	// writes enterprise fields from the config center while the platform
+	// writes local fields, and an unlocked read-modify-write would drop one
+	// side's changes.
+	unlock, lockErr := s.lockTenantConfig(t)
+	if lockErr != nil {
+		return lockErr
+	}
+	defer unlock()
 	cfg := readTenantConfig(path)
 	cfg["port"] = t.Port
 	cfg["host"] = "0.0.0.0"
@@ -571,12 +617,9 @@ func (s *Service) writeTenantConfig(t *domain.Tenant, password string) error {
 		}
 	}
 
-	// Unified config last, so it wins over anything already in the file.
-	applyTenantConfigEntries(cfg, s.TenantConfig())
-	// The platform's own market source is merged in after that so every
-	// tenant sees the hosted apps/skills/MCP, without removing sources the
-	// tenant added by hand.
-	s.applyMarketSources(cfg)
+	// Enterprise config (markets, models, SSO, ...) is no longer written here:
+	// it comes from the enterprise config center and is pulled by Clawbench
+	// itself. This function only owns the per-instance local fields above.
 
 	data, err := yamlMarshal(cfg)
 	if err != nil {
@@ -1044,7 +1087,7 @@ Group=%s
 WorkingDirectory=%s
 Environment=HOME=%s
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
-ExecStart=%s/current/clawbench --port %d --data-dir %s
+ExecStart=%s/current/clawbench --port %d --data-dir %s%s
 Restart=always
 RestartSec=3
 TimeoutStopSec=30
@@ -1057,7 +1100,7 @@ TasksMax=%d
 WantedBy=multi-user.target
 `,
 		t.Username, t.Username, t.Username, t.HomeDir, t.HomeDir,
-		s.Cfg.Clawbench.InstallDir, t.Port, t.DataDir,
+		s.Cfg.Clawbench.InstallDir, t.Port, t.DataDir, s.configCenterArg(),
 		t.CPUQuota, t.MemoryMax, t.TasksMax, noNewPrivileges)
 }
 

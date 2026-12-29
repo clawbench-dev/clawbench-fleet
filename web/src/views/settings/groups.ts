@@ -1,10 +1,10 @@
-import { Archive, ArrowUpCircle, Cpu, Globe, ListChecks } from 'lucide-vue-next'
+import { Archive, ArrowUpCircle, Cpu, Globe, ListChecks, Server } from 'lucide-vue-next'
 import type { Component } from 'vue'
 import type { Settings } from '../../types'
 
 // GroupKey names one sub-menu entry of the settings page. The router, the
 // sub-menu and the save logic all key off these strings.
-export type GroupKey = 'resources' | 'backup' | 'upgrade' | 'access' | 'config'
+export type GroupKey = 'resources' | 'backup' | 'upgrade' | 'access' | 'config' | 'configCenter'
 
 export interface GroupDef {
   key: GroupKey
@@ -92,6 +92,15 @@ export const groups: GroupDef[] = [
     icon: ListChecks,
     fields: null,
     saved: '已保存，还没下发到实例；点「下发到所有实例」才会写进实例',
+  },
+  {
+    key: 'configCenter',
+    path: '/settings/config-center',
+    label: '企业配置中心',
+    sub: '企业统一配置的编辑与发布、按用户配置、节点同步地址',
+    icon: Server,
+    fields: ['host_config_center', 'config_center_public_url', 'tenant_config_center_url'],
+    saved: '已保存；配置中心地址变化后会自动重写纳管节点的启动参数并重启',
   },
 ]
 

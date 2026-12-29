@@ -7,6 +7,7 @@ import { groups, type GroupKey } from './settings/groups'
 import AccessGroup from './settings/AccessGroup.vue'
 import BackupGroup from './settings/BackupGroup.vue'
 import ConfigGroup from './settings/ConfigGroup.vue'
+import ConfigCenterGroup from './settings/ConfigCenterGroup.vue'
 import ResourcesGroup from './settings/ResourcesGroup.vue'
 import UpgradeGroup from './settings/UpgradeGroup.vue'
 import {
@@ -48,6 +49,7 @@ const panels: Record<GroupKey, Component> = {
   upgrade: UpgradeGroup,
   access: AccessGroup,
   config: ConfigGroup,
+  configCenter: ConfigCenterGroup,
 }
 
 const panel = computed(() => panels[active.value])

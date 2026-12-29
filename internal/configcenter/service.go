@@ -1,0 +1,169 @@
+package configcenter
+
+import (
+	"errors"
+	"strings"
+
+	"clawbench-fleet/internal/domain"
+	"clawbench-fleet/internal/store"
+)
+
+// ErrNoPublished is returned when nothing has been published yet.
+var ErrNoPublished = errors.New("配置中心还没有发布过配置")
+
+// Service owns the enterprise config center data. It deliberately knows
+// nothing about tenants: any Clawbench instance that has the address can pull
+// the same config.
+type Service struct {
+	Store *store.Store
+}
+
+func New(st *store.Store) *Service {
+	return &Service{Store: st}
+}
+
+func (s *Service) Draft() (map[string]any, string, error) {
+	return s.Store.LoadConfigCenterDraft()
+}
+
+func (s *Service) SaveDraft(cfg map[string]any) error {
+	if err := ValidateConfig(cfg); err != nil {
+		return err
+	}
+	return s.Store.SaveConfigCenterDraft(cfg)
+}
+
+// Publish validates the draft (or the supplied config) and stores it as a new
+// version. Passing nil publishes the saved draft.
+func (s *Service) Publish(cfg map[string]any, actor, note string) (domain.ConfigCenterVersion, error) {
+	if cfg == nil {
+		draft, _, err := s.Store.LoadConfigCenterDraft()
+		if err != nil {
+			return domain.ConfigCenterVersion{}, err
+		}
+		cfg = draft
+	}
+	if err := ValidateConfig(cfg); err != nil {
+		return domain.ConfigCenterVersion{}, err
+	}
+	return s.Store.InsertConfigCenterVersion(cfg, actor, strings.TrimSpace(note))
+}
+
+// Current returns the newest published version.
+func (s *Service) Current() (domain.ConfigCenterVersion, error) {
+	v, ok, err := s.Store.LatestConfigCenterVersion()
+	if err != nil {
+		return domain.ConfigCenterVersion{}, err
+	}
+	if !ok {
+		return domain.ConfigCenterVersion{}, ErrNoPublished
+	}
+	return v, nil
+}
+
+func (s *Service) Versions() ([]domain.ConfigCenterVersion, error) {
+	return s.Store.ListConfigCenterVersions()
+}
+
+// Rollback republishes an older version's content as a new version so the
+// history stays append-only.
+func (s *Service) Rollback(version int, actor string) (domain.ConfigCenterVersion, error) {
+	v, ok, err := s.Store.ConfigCenterVersionByNumber(version)
+	if err != nil {
+		return domain.ConfigCenterVersion{}, err
+	}
+	if !ok {
+		return domain.ConfigCenterVersion{}, errors.New("找不到这个版本")
+	}
+	return s.Store.InsertConfigCenterVersion(v.Config, actor, "回滚到版本 "+itoa(version))
+}
+
+func (s *Service) UserConfig(identity string) (domain.ConfigCenterUserConfig, bool, error) {
+	identity = strings.TrimSpace(identity)
+	if identity == "" {
+		return domain.ConfigCenterUserConfig{}, false, nil
+	}
+	return s.Store.LoadConfigCenterUserConfig(identity)
+}
+
+func (s *Service) SetUserConfig(identity string, cfg map[string]any) error {
+	identity = strings.TrimSpace(identity)
+	if identity == "" {
+		return errors.New("用户标识不能为空")
+	}
+	if cfg == nil {
+		cfg = map[string]any{}
+	}
+	if err := ValidateConfig(cfg); err != nil {
+		return err
+	}
+	return s.Store.SaveConfigCenterUserConfig(identity, cfg)
+}
+
+func (s *Service) DeleteUserConfig(identity string) error {
+	return s.Store.DeleteConfigCenterUserConfig(strings.TrimSpace(identity))
+}
+
+func (s *Service) UserConfigs() ([]domain.ConfigCenterUserConfig, error) {
+	return s.Store.ListConfigCenterUserConfigs()
+}
+
+// MigrateLegacyTenantConfig moves the old unified config entries into the
+// draft once, then clears the old row. It is a no-op when there is nothing to
+// migrate or the draft already has content.
+func (s *Service) MigrateLegacyTenantConfig() error {
+	entries, err := s.Store.LoadTenantConfig()
+	if err != nil || len(entries) == 0 {
+		return err
+	}
+	draft, _, err := s.Store.LoadConfigCenterDraft()
+	if err != nil {
+		return err
+	}
+	if len(draft) == 0 {
+		cfg := LegacyEntriesToConfig(entries)
+		// Drop protected keys silently: the old table allowed any non-reserved
+		// key, and a local-only key must not block the migration.
+		stripProtected(cfg)
+		if len(cfg) > 0 {
+			if err := s.Store.SaveConfigCenterDraft(cfg); err != nil {
+				return err
+			}
+		}
+	}
+	return s.Store.SaveTenantConfig(nil)
+}
+
+func stripProtected(cfg map[string]any) {
+	for k, v := range cfg {
+		if isProtectedPath(k) {
+			delete(cfg, k)
+			continue
+		}
+		if child, ok := v.(map[string]any); ok {
+			stripProtected(child)
+			if len(child) == 0 {
+				delete(cfg, k)
+			}
+		}
+	}
+}
+
+func itoa(n int) string {
+	if n == 0 {
+		return "0"
+	}
+	neg := n < 0
+	if neg {
+		n = -n
+	}
+	var b []byte
+	for n > 0 {
+		b = append([]byte{byte('0' + n%10)}, b...)
+		n /= 10
+	}
+	if neg {
+		return "-" + string(b)
+	}
+	return string(b)
+}

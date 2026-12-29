@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"clawbench-fleet/internal/config"
+	"clawbench-fleet/internal/configcenter"
 	"clawbench-fleet/internal/fleet"
 	"clawbench-fleet/internal/httpapi"
 	"clawbench-fleet/internal/store"
@@ -62,6 +63,10 @@ func run() error {
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+
+	if err := configcenter.New(st).MigrateLegacyTenantConfig(); err != nil {
+		log.Printf("warning: config center migration: %v", err)
+	}
 
 	svc.Reconcile(ctx)
 	svc.Run(ctx)

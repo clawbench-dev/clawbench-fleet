@@ -41,6 +41,9 @@ function blankSettings(): Settings {
     ssh_enabled: false,
     tls_enabled: false,
     tls_cert_dir: '',
+    host_config_center: false,
+    config_center_public_url: '',
+    tenant_config_center_url: '',
   }
 }
 

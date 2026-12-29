@@ -228,6 +228,24 @@ func (s *Store) migrate() error {
 			UNIQUE (kind, item_id, version)
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_market_versions_item ON market_versions(kind, item_id, id DESC)`,
+		`CREATE TABLE IF NOT EXISTS config_center_draft (
+			id INTEGER PRIMARY KEY CHECK (id = 1),
+			config_json TEXT NOT NULL DEFAULT '{}',
+			updated_at TEXT NOT NULL DEFAULT ''
+		)`,
+		`CREATE TABLE IF NOT EXISTS config_center_versions (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			version INTEGER NOT NULL UNIQUE,
+			config_json TEXT NOT NULL DEFAULT '{}',
+			published_at TEXT NOT NULL,
+			published_by TEXT NOT NULL DEFAULT '',
+			note TEXT NOT NULL DEFAULT ''
+		)`,
+		`CREATE TABLE IF NOT EXISTS config_center_user_configs (
+			identity TEXT PRIMARY KEY,
+			config_json TEXT NOT NULL DEFAULT '{}',
+			updated_at TEXT NOT NULL DEFAULT ''
+		)`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.Exec(stmt); err != nil {
