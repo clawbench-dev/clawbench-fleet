@@ -649,7 +649,7 @@ WantedBy=multi-user.target
 | 升级中心 | 版本管理 | 当前版本、从 npm 安装、离线上传、已安装版本、试点、批量升级、回滚、任务进度；另有「升级平台自身」区块 |
 | 回收站 | 误删恢复 | 已删除租户、占用大小、剩余天数、恢复、强制删除 |
 | 审计日志 | 追责 | 时间、操作人、动作、对象、结果、IP；按条件筛选 |
-| 设置 | 平台配置 | 左侧二级菜单分 6 组：资源与配额、备份与保留、自动升级、对外访问、统一配置（前 4 组走 `PATCH /api/settings` 只提交本组字段，统一配置走 `PUT /api/settings/tenant-config`，各自有自己的保存按钮）、节点接入（开关类，点完立即生效，没有保存按钮）；有未保存改动的组在菜单上挂圆点，刷新/关页会提示。平台信息搬到升级中心，改管理员密码搬到侧边栏账号区 |
+| 设置 | 平台配置 | 左侧二级菜单分 5 组：资源与配额、备份与保留、自动升级、对外访问、企业配置中心（前 4 组走 `PATCH /api/settings` 只提交本组字段，企业配置中心走 `PATCH /api/settings` 保存节点同步地址，并在页面里通过 `/api/config-center/admin/*` 编辑/发布企业配置内容、管理用户级配置）、节点接入（开关类，点完立即生效，没有保存按钮）；有未保存改动的组在菜单上挂圆点，刷新/关页会提示。平台信息搬到升级中心，改管理员密码搬到侧边栏账号区 |
 
 界面风格：
 
@@ -708,7 +708,7 @@ WantedBy=multi-user.target
 | GET | `/api/tenants/{id}/metrics` | CPU/内存/进程数/磁盘缓存 |
 | GET | `/api/tenants/{id}/metrics/history` | 用量历史，`range=24h\|7d` |
 | POST | `/api/tenants/{id}/disk/refresh` | 立即统计该租户磁盘占用 |
-| POST | `/api/tenants/{id}/apply-config` | 把统一配置重新下发到该租户 |
+| POST | `/api/tenants/{id}/apply-config` | 把平台管理的本机字段重新下发到该租户 |
 | POST | `/api/tenants/{id}/repair` | 重写配置和 systemd 单元并重启 |
 | POST | `/api/tenants/bulk` | 批量操作，body：`{action, ids}`；action 含 start/stop/restart/quota/reset-password |
 | GET | `/api/tenants/scan` | 扫描本机已有实例，返回可纳管的账号列表，不落库 |
@@ -757,7 +757,16 @@ WantedBy=multi-user.target
 | GET | `/api/settings` | 平台设置 |
 | PATCH | `/api/settings` | 修改设置 |
 | PUT | `/api/settings/tenant-config` | 保存统一下发到各实例的配置片段 |
-| POST | `/api/settings/apply-config` | 把统一配置下发到所有实例，返回后台任务 |
+| POST | `/api/settings/apply-config` | 把租户本机字段重新下发到所有实例，返回后台任务 |
+| GET | `/api/config-center/bootstrap` | 公开（内网信任）：返回最新发布的配置及托管市场源，含 OIDC/LDAP 等敏感参数，不鉴权 |
+| GET | `/api/config-center/users/{identity}/config` | 公开（内网信任）：按用户身份返回专属配置，无专属配置时返回空对象 |
+| GET/PUT | `/api/config-center/admin/draft` | 管理端：读/存企业配置草稿（保存前校验） |
+| POST | `/api/config-center/admin/publish` | 管理端：发布新版本，写审计 `configcenter.publish` |
+| GET | `/api/config-center/admin/versions` | 管理端：已发布版本列表 |
+| POST | `/api/config-center/admin/versions/{version}/rollback` | 管理端：以旧版本内容发布新版本（回滚） |
+| GET/PUT/DELETE | `/api/config-center/admin/users/{identity}` | 管理端：查看/保存/删除用户级配置 |
+| GET | `/api/config-center/admin/users` | 管理端：用户级配置列表 |
+| GET | `/api/config-center/admin/meta` | 管理端：配置中心开关、对外地址与当前版本 |
 | POST | `/api/settings/apply-quota` | 把当前默认资源上限下发到所有实例，返回后台任务 |
 | GET | `/api/settings/cert` | 实例 HTTPS 证书状态（是否存在、覆盖哪些地址、到期时间） |
 | POST | `/api/settings/cert/regenerate` | 重新生成自签证书，失败时保留旧证书 |

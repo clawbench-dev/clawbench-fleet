@@ -51,13 +51,14 @@ func (s *Store) InsertConfigCenterVersion(cfg map[string]any, actor, note string
 	if err != nil {
 		return domain.ConfigCenterVersion{}, err
 	}
-	var next int
-	if err := s.db.QueryRow(`SELECT COALESCE(MAX(version), 0) + 1 FROM config_center_versions`).Scan(&next); err != nil {
-		return domain.ConfigCenterVersion{}, err
-	}
 	now := time.Now().Format(time.RFC3339)
-	if _, err := s.db.Exec(`INSERT INTO config_center_versions(version, config_json, published_at, published_by, note) VALUES(?, ?, ?, ?, ?)`,
-		next, string(data), now, actor, note); err != nil {
+	// Version assignment and insert are one statement so two concurrent
+	// publishes cannot both compute the same MAX(version)+1.
+	var next int
+	if err := s.db.QueryRow(`INSERT INTO config_center_versions(version, config_json, published_at, published_by, note)
+		VALUES((SELECT COALESCE(MAX(version), 0) + 1 FROM config_center_versions), ?, ?, ?, ?)
+		RETURNING version`,
+		string(data), now, actor, note).Scan(&next); err != nil {
 		return domain.ConfigCenterVersion{}, err
 	}
 	return domain.ConfigCenterVersion{Version: next, PublishedAt: now, PublishedBy: actor, Note: note, Config: cfg}, nil

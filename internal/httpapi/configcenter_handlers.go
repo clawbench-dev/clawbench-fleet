@@ -121,6 +121,10 @@ func (s *Server) handleConfigCenterRollback(w http.ResponseWriter, r *http.Reque
 	ac := auditCtx(r)
 	v, err := s.cc.Rollback(n, ac.Actor)
 	if err != nil {
+		if errors.Is(err, configcenter.ErrVersionNotFound) {
+			writeErr(w, http.StatusNotFound, "not_found", err.Error())
+			return
+		}
 		writeServiceErr(w, err)
 		return
 	}

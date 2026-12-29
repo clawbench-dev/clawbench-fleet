@@ -64,10 +64,6 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
-	if err := configcenter.New(st).MigrateLegacyTenantConfig(); err != nil {
-		log.Printf("warning: config center migration: %v", err)
-	}
-
 	svc.Reconcile(ctx)
 	svc.Run(ctx)
 
@@ -158,6 +154,18 @@ func bootstrap(cfg config.Config, devMode bool, listen string) (*boot, error) {
 		return nil, fmt.Errorf("database: %w", err)
 	}
 	sys := newSystem(cfg)
+	// Migrate the legacy unified config into the config center draft before
+	// fleet.New loads the (now cleared) tenant-config cache, so the in-memory
+	// state and the database agree.
+	def := fleet.SettingsFromConfig(cfg)
+	stg, stgErr := st.LoadSettings(def)
+	if stgErr != nil {
+		_ = st.Close()
+		return nil, fmt.Errorf("settings: %w", stgErr)
+	}
+	if migErr := configcenter.New(st).MigrateLegacyTenantConfig(stg.HostConfigCenter); migErr != nil {
+		log.Printf("warning: config center migration: %v", migErr)
+	}
 	svc, err := fleet.New(cfg, st, sys)
 	if err != nil {
 		_ = st.Close()

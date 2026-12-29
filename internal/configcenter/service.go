@@ -11,6 +11,10 @@ import (
 // ErrNoPublished is returned when nothing has been published yet.
 var ErrNoPublished = errors.New("配置中心还没有发布过配置")
 
+// ErrVersionNotFound is returned when a rollback names a version that does
+// not exist.
+var ErrVersionNotFound = errors.New("找不到这个版本")
+
 // Service owns the enterprise config center data. It deliberately knows
 // nothing about tenants: any Clawbench instance that has the address can pull
 // the same config.
@@ -73,7 +77,12 @@ func (s *Service) Rollback(version int, actor string) (domain.ConfigCenterVersio
 		return domain.ConfigCenterVersion{}, err
 	}
 	if !ok {
-		return domain.ConfigCenterVersion{}, errors.New("找不到这个版本")
+		return domain.ConfigCenterVersion{}, ErrVersionNotFound
+	}
+	// An older published version could predate a tightening of the allowed
+	// key set; republishing it must not put an invalid config back in service.
+	if err := ValidateConfig(v.Config); err != nil {
+		return domain.ConfigCenterVersion{}, err
 	}
 	return s.Store.InsertConfigCenterVersion(v.Config, actor, "回滚到版本 "+itoa(version))
 }
@@ -109,9 +118,14 @@ func (s *Service) UserConfigs() ([]domain.ConfigCenterUserConfig, error) {
 }
 
 // MigrateLegacyTenantConfig moves the old unified config entries into the
-// draft once, then clears the old row. It is a no-op when there is nothing to
-// migrate or the draft already has content.
-func (s *Service) MigrateLegacyTenantConfig() error {
+// draft once, then clears the old row. It only runs on a platform that hosts
+// the config center (otherwise there is no center to publish the migrated
+// config from), and leaves both sides untouched when the draft already has
+// content so neither copy of the data is lost.
+func (s *Service) MigrateLegacyTenantConfig(hostConfigCenter bool) error {
+	if !hostConfigCenter {
+		return nil
+	}
 	entries, err := s.Store.LoadTenantConfig()
 	if err != nil || len(entries) == 0 {
 		return err
@@ -120,28 +134,36 @@ func (s *Service) MigrateLegacyTenantConfig() error {
 	if err != nil {
 		return err
 	}
-	if len(draft) == 0 {
-		cfg := LegacyEntriesToConfig(entries)
-		// Drop protected keys silently: the old table allowed any non-reserved
-		// key, and a local-only key must not block the migration.
-		stripProtected(cfg)
-		if len(cfg) > 0 {
-			if err := s.Store.SaveConfigCenterDraft(cfg); err != nil {
-				return err
-			}
+	if len(draft) > 0 {
+		return nil
+	}
+	cfg := LegacyEntriesToConfig(entries)
+	// Drop protected keys silently: the old table allowed any non-reserved
+	// key, and a local-only key must not block the migration.
+	stripProtected(cfg, "")
+	if len(cfg) > 0 {
+		if err := ValidateConfig(cfg); err != nil {
+			return err
+		}
+		if err := s.Store.SaveConfigCenterDraft(cfg); err != nil {
+			return err
 		}
 	}
 	return s.Store.SaveTenantConfig(nil)
 }
 
-func stripProtected(cfg map[string]any) {
+func stripProtected(cfg map[string]any, prefix string) {
 	for k, v := range cfg {
-		if isProtectedPath(k) {
+		path := k
+		if prefix != "" {
+			path = prefix + "." + k
+		}
+		if isProtectedPath(path) {
 			delete(cfg, k)
 			continue
 		}
 		if child, ok := v.(map[string]any); ok {
-			stripProtected(child)
+			stripProtected(child, path)
 			if len(child) == 0 {
 				delete(cfg, k)
 			}

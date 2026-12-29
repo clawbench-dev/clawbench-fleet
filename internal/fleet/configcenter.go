@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"syscall"
 
@@ -45,25 +46,33 @@ func (s *Service) configCenterArg() string {
 	return " --config-center " + systemdQuoteArg(u)
 }
 
+// systemdQuoteArg escapes a value for an ExecStart argument. systemd expands
+// %-specifiers and $VARIABLES even inside double quotes, so both are doubled;
+// whitespace and shell-ish characters get the argument quoted.
 func systemdQuoteArg(v string) string {
-	needs := false
+	var b strings.Builder
+	needsQuote := false
 	for _, r := range v {
-		if r == ' ' || r == '\t' || r == '"' || r == '\\' || r == '\'' || r == ';' || r == '&' || r == '|' {
-			needs = true
-			break
+		switch r {
+		case '%':
+			b.WriteString("%%")
+		case '$':
+			b.WriteString("$$")
+		case '"', '\\':
+			b.WriteByte('\\')
+			b.WriteRune(r)
+			needsQuote = true
+		case ' ', '\t', '\'', ';', '&', '|':
+			b.WriteRune(r)
+			needsQuote = true
+		default:
+			b.WriteRune(r)
 		}
 	}
-	if !needs {
-		return v
+	if !needsQuote {
+		return b.String()
 	}
-	out := `"`
-	for _, r := range v {
-		if r == '"' || r == '\\' {
-			out += `\`
-		}
-		out += string(r)
-	}
-	return out + `"`
+	return `"` + b.String() + `"`
 }
 
 // lockTenantConfig takes the cross-process config.yaml lock shared with
@@ -72,13 +81,36 @@ func systemdQuoteArg(v string) string {
 func (s *Service) lockTenantConfig(t *domain.Tenant) (func(), error) {
 	dir := filepath.Dir(s.tenantConfigPath(t))
 	lockPath := filepath.Join(dir, ".config.lock")
-	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR, 0o600)
+	// The directory is tenant-writable, so the lock file path is attacker
+	// controlled. Refuse symlinks (O_NOFOLLOW) and verify the opened fd is a
+	// private regular file before handing ownership to the tenant; chown/chmod
+	// go through the fd, never the path, so a swapped path cannot redirect them.
+	f, err := os.OpenFile(lockPath, os.O_CREATE|os.O_RDWR|syscall.O_NOFOLLOW, 0o600)
 	if err != nil {
 		return nil, err
 	}
+	info, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if !info.Mode().IsRegular() {
+		_ = f.Close()
+		return nil, errors.New("config lock is not a regular file")
+	}
+	if st, ok := info.Sys().(*syscall.Stat_t); ok && st.Nlink != 1 {
+		_ = f.Close()
+		return nil, errors.New("config lock has unexpected hard links")
+	}
 	if s.Sys.Mode() == "systemd" && t.UID > 0 {
-		_ = os.Chown(lockPath, t.UID, t.GID)
-		_ = f.Chmod(0o600)
+		if err := f.Chown(t.UID, t.GID); err != nil && os.Geteuid() == 0 {
+			_ = f.Close()
+			return nil, err
+		}
+		if err := f.Chmod(0o600); err != nil {
+			_ = f.Close()
+			return nil, err
+		}
 	}
 	if err := syscall.Flock(int(f.Fd()), syscall.LOCK_EX); err != nil {
 		_ = f.Close()
@@ -117,6 +149,8 @@ func (s *Service) ApplyConfigCenterUnitsAsync(ctx context.Context, ac AuditConte
 	for _, t := range targets {
 		itemID, addErr := s.Store.AddJobItem(job.ID, t.ID, t.Username)
 		if addErr != nil {
+			// Do not leave a job with missing items stuck as running forever.
+			_ = s.Store.FinishJob(job.ID, domain.JobFailed, `{"error":"add job item failed"}`)
 			return nil, addErr
 		}
 		itemIDs = append(itemIDs, itemID)
@@ -165,6 +199,16 @@ func (s *Service) runApplyConfigCenter(ctx context.Context, jobID int64, targets
 }
 
 func (s *Service) applyConfigCenterUnit(ctx context.Context, t domain.Tenant, ac AuditContext) error {
+	// The job started from a snapshot of the tenant list; by the time this
+	// worker runs, the tenant may have been moved, reset or deleted.
+	fresh, err := s.Store.GetTenant(t.ID)
+	if err != nil {
+		return err
+	}
+	t = *fresh
+	if t.Status == domain.StatusCreating || t.Status == domain.StatusDeleting || t.Status == domain.StatusTrashed {
+		return errors.New("实例状态已经变化（正在创建、删除或已进回收站），已跳过")
+	}
 	unlock := s.lockTenant(t.Username)
 	defer unlock()
 	if err := s.acquire(ctx); err != nil {

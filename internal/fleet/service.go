@@ -231,9 +231,12 @@ func validateConfigCenterSettings(s domain.Settings) error {
 	return nil
 }
 
-// validateReachableURL requires an http(s) URL whose host is not loopback:
-// both employee browsers (OIDC redirect) and other nodes must be able to reach
-// the config center, so 127.0.0.1/localhost would silently break them.
+// validateReachableURL requires an http(s) URL whose host is not loopback or
+// unspecified: both employee browsers (OIDC redirect) and other nodes must be
+// able to reach the config center, so 127.0.0.1/localhost/0.0.0.0 would
+// silently break them. Non-standard numeric hosts (decimal, hex, octal, short
+// forms like 127.1) are rejected too — resolvers accept them, so checking only
+// the textual "127." prefix is not enough.
 func validateReachableURL(raw string) error {
 	raw = strings.TrimSpace(raw)
 	if raw == "" {
@@ -244,10 +247,40 @@ func validateReachableURL(raw string) error {
 		return errors.New("必须是 http:// 或 https:// 开头的地址")
 	}
 	host := strings.ToLower(u.Hostname())
-	if host == "" || host == "localhost" || host == "127.0.0.1" || host == "::1" || strings.HasPrefix(host, "127.") {
+	host = strings.TrimSuffix(host, ".")
+	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") {
 		return errors.New("不能填本机回环地址，节点和员工浏览器都要能访问到")
 	}
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.IsLoopback() || ip.IsUnspecified() {
+			return errors.New("不能填本机回环或未指定地址（如 127.0.0.1、0.0.0.0、::），节点和员工浏览器都要能访问到")
+		}
+		return nil
+	}
+	if looksNumericHost(host) {
+		return errors.New("不能填数字形式的本机地址，请填节点和员工浏览器能访问到的主机名或 IP")
+	}
 	return nil
+}
+
+// looksNumericHost reports whether every dot-separated label parses as a
+// number (decimal, 0x hex, or 0 octal). Such hosts are interpreted by
+// resolvers as IPv4 addresses, so they can spell loopback/unspecified without
+// looking like it.
+func looksNumericHost(host string) bool {
+	parts := strings.Split(host, ".")
+	if len(parts) == 0 {
+		return false
+	}
+	for _, p := range parts {
+		if p == "" {
+			return false
+		}
+		if _, err := strconv.ParseUint(p, 0, 64); err != nil {
+			return false
+		}
+	}
+	return true
 }
 
 func validateTLS(s domain.Settings) error {
@@ -266,12 +299,17 @@ var configKeyRe = regexp.MustCompile(`^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$`)
 // generic key/value table would fight with port changes, password resets and
 // the certificate distribution.
 var reservedConfigKeys = map[string]bool{
-	"port":                 true,
-	"host":                 true,
-	"password":             true,
-	"tls.cert_dir":         true,
-	"port_forward":         true,
-	"port_forward.enabled": true,
+	"port":                       true,
+	"host":                       true,
+	"password":                   true,
+	"tls.cert_dir":               true,
+	"port_forward":               true,
+	"port_forward.enabled":       true,
+	"config_center":              true,
+	"config_center.url":          true,
+	"config_center.last_sync_at": true,
+	"config_center.last_version": true,
+	"config_center.last_error":   true,
 }
 
 func validateTenantConfig(entries []domain.ConfigEntry) error {

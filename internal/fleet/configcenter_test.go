@@ -41,6 +41,60 @@ func TestConfigCenterUnitInjectionAndValidation(t *testing.T) {
 	}
 }
 
+func TestSystemdQuoteArgEscapesSpecifiersAndVariables(t *testing.T) {
+	got := systemdQuoteArg("https://center.example/a%20b?x=$HOME")
+	if got != "https://center.example/a%%20b?x=$$HOME" {
+		t.Fatalf("escaped arg = %q", got)
+	}
+	quoted := systemdQuoteArg("https://center.example/a b")
+	if quoted != `"https://center.example/a b"` {
+		t.Fatalf("quoted arg = %q", quoted)
+	}
+}
+
+func TestValidateReachableURLRejectsLoopbackForms(t *testing.T) {
+	bad := []string{
+		"http://127.0.0.1:30000",
+		"http://localhost:30000",
+		"http://localhost.:30000",
+		"http://0.0.0.0:30000",
+		"http://[::]:30000",
+		"http://[::1]:30000",
+		"http://2130706433:30000",
+		"http://0x7f000001:30000",
+		"http://127.1:30000",
+	}
+	for _, u := range bad {
+		if err := validateReachableURL(u); err == nil {
+			t.Fatalf("%q should be rejected", u)
+		}
+	}
+	for _, u := range []string{"http://fleet.example.com:30000", "https://10.0.0.5:30000"} {
+		if err := validateReachableURL(u); err != nil {
+			t.Fatalf("%q should be accepted: %v", u, err)
+		}
+	}
+}
+
+func TestLockTenantConfigRejectsSymlink(t *testing.T) {
+	svc := newService(t)
+	dir := filepath.Join(t.TempDir(), "config")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(t.TempDir(), "victim")
+	if err := os.WriteFile(target, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(target, filepath.Join(dir, ".config.lock")); err != nil {
+		t.Fatal(err)
+	}
+	tenant := &domain.Tenant{ID: 1, Username: "alice", DataDir: filepath.Dir(dir)}
+	if _, err := svc.lockTenantConfig(tenant); err == nil {
+		t.Fatal("symlink lock file should be rejected")
+	}
+}
+
 func TestApplyConfigCenterUnitsDetachesRequestContext(t *testing.T) {
 	svc := newService(t)
 	createRunning(t, svc, "alice")

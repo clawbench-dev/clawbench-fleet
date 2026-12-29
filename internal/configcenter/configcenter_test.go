@@ -3,6 +3,7 @@ package configcenter
 import (
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 
 	"clawbench-fleet/internal/domain"
@@ -39,6 +40,34 @@ func TestValidateConfigRejectsProtectedAndUnknown(t *testing.T) {
 	}
 	if err := ValidateConfig(good); err != nil {
 		t.Fatalf("good config rejected: %v", err)
+	}
+}
+
+func TestValidateConfigRejectsNullNestedAndBadArrays(t *testing.T) {
+	bad := []map[string]any{
+		{"tts": nil},
+		{"auth": map[string]any{"enterprise": nil}},
+		{"chat": map[string]any{"bogus_key": 1}},
+		{"chat": "not-an-object"},
+		{"mcp": map[string]any{"servers": []any{map[string]any{"name": "x", "bogus": 1}}}},
+		{"skills": map[string]any{"dirs": []any{map[string]any{"x": 1}}}},
+	}
+	for i, cfg := range bad {
+		if err := ValidateConfig(cfg); err == nil {
+			t.Fatalf("case %d should be rejected: %+v", i, cfg)
+		}
+	}
+	good := map[string]any{
+		"mcp": map[string]any{"servers": []any{map[string]any{
+			"name": "srv", "command": "npx", "args": []any{"-y", "x"}, "env": map[string]any{"FOO": "bar"},
+		}}},
+		"helper_model": map[string]any{"tasks": map[string]any{
+			"tts_summary": map[string]any{"model": "m", "provider_id": 1},
+		}},
+		"forge": map[string]any{"schemes": map[string]any{"git.example": "https"}},
+	}
+	if err := ValidateConfig(good); err != nil {
+		t.Fatalf("good nested config rejected: %v", err)
 	}
 }
 
@@ -85,29 +114,112 @@ func TestPublishVersionsRollbackAndUserConfig(t *testing.T) {
 	}
 }
 
+func TestRollbackMissingAndInvalidVersions(t *testing.T) {
+	st := newStore(t)
+	svc := New(st)
+	if _, err := svc.Rollback(99, "admin"); err != ErrVersionNotFound {
+		t.Fatalf("missing version err = %v", err)
+	}
+	// A version stored before validation tightened must not be republished.
+	if _, err := st.InsertConfigCenterVersion(map[string]any{"port": 1}, "admin", "old"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.Rollback(1, "admin"); err == nil {
+		t.Fatal("rollback should re-validate the old version")
+	}
+}
+
+func TestConcurrentPublishAssignsUniqueVersions(t *testing.T) {
+	svc := New(newStore(t))
+	const n = 16
+	var wg sync.WaitGroup
+	errs := make(chan error, n)
+	versions := make(chan int, n)
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			v, err := svc.Publish(map[string]any{"tts": map[string]any{"engine": "openai"}}, "admin", "")
+			if err != nil {
+				errs <- err
+				return
+			}
+			versions <- v.Version
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	close(versions)
+	for err := range errs {
+		t.Fatalf("concurrent publish failed: %v", err)
+	}
+	seen := map[int]bool{}
+	for v := range versions {
+		if seen[v] {
+			t.Fatalf("duplicate version %d", v)
+		}
+		seen[v] = true
+	}
+	if len(seen) != n {
+		t.Fatalf("got %d versions, want %d", len(seen), n)
+	}
+}
+
 func TestMigrateLegacyTenantConfig(t *testing.T) {
 	st := newStore(t)
 	entries := []domain.ConfigEntry{
 		{Key: "chat.page_size", Value: "25"},
-		{Key: "port", Value: "1"}, // protected, dropped silently
+		{Key: "port", Value: "1"},                         // protected, dropped silently
+		{Key: "tls.cert_dir", Value: "/etc/tenant-certs"}, // nested protected, dropped
+		{Key: "auth.enterprise.identity.username", Value: "alice"},
 	}
 	if err := st.SaveTenantConfig(entries); err != nil {
 		t.Fatal(err)
 	}
 	svc := New(st)
-	if err := svc.MigrateLegacyTenantConfig(); err != nil {
+	if err := svc.MigrateLegacyTenantConfig(true); err != nil {
 		t.Fatal(err)
 	}
 	draft, _, err := svc.Draft()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if draft["chat"] == nil || draft["port"] != nil {
+	if draft["chat"] == nil || draft["port"] != nil || draft["tls"] != nil || draft["auth"] != nil {
 		t.Fatalf("draft = %+v", draft)
 	}
 	left, _ := st.LoadTenantConfig()
 	if len(left) != 0 {
 		t.Fatalf("legacy entries not cleared: %+v", left)
+	}
+
+	// Not hosting the config center leaves the legacy rows alone.
+	st2 := newStore(t)
+	entries2 := []domain.ConfigEntry{{Key: "chat.page_size", Value: "30"}}
+	if err := st2.SaveTenantConfig(entries2); err != nil {
+		t.Fatal(err)
+	}
+	svc2 := New(st2)
+	if err := svc2.MigrateLegacyTenantConfig(false); err != nil {
+		t.Fatal(err)
+	}
+	if left2, _ := st2.LoadTenantConfig(); len(left2) != 1 {
+		t.Fatalf("host=false must not migrate: %+v", left2)
+	}
+
+	// A non-empty draft wins: the legacy rows are kept instead of dropped.
+	st3 := newStore(t)
+	if err := st3.SaveTenantConfig([]domain.ConfigEntry{{Key: "chat.page_size", Value: "31"}}); err != nil {
+		t.Fatal(err)
+	}
+	svc3 := New(st3)
+	if err := svc3.SaveDraft(map[string]any{"tts": map[string]any{"engine": "edge"}}); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc3.MigrateLegacyTenantConfig(true); err != nil {
+		t.Fatal(err)
+	}
+	if left3, _ := st3.LoadTenantConfig(); len(left3) != 1 {
+		t.Fatalf("draft non-empty must not clear legacy rows: %+v", left3)
 	}
 	if err := svc.SaveDraft(map[string]any{"port": 1}); err == nil || !strings.Contains(err.Error(), "port") {
 		t.Fatalf("draft save should reject protected key, got %v", err)

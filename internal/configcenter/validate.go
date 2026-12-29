@@ -1,6 +1,7 @@
 package configcenter
 
 import (
+	_ "embed"
 	"errors"
 	"fmt"
 	"sort"
@@ -41,6 +42,43 @@ var allowedTopLevel = map[string]bool{
 	"workflow": true, "mcp": true, "markets": true, "shell_env": true,
 }
 
+// clawbenchKeysData is the flattened key snapshot of Clawbench's config
+// model (copied from internal/cfgmigrate/testdata/config_keys.txt). Publishing
+// a key Clawbench does not know would make every pulling instance fail to
+// start, so the nested structure is checked against the same key set here.
+//
+//go:embed clawbench_keys.txt
+var clawbenchKeysData string
+
+var (
+	knownLeaves     = map[string]bool{}
+	knownContainers = map[string]bool{}
+)
+
+// freeFormStringMaps are the paths whose object keys are user data (env vars,
+// HTTP headers, host maps), not config field names.
+var freeFormStringMaps = map[string]bool{
+	"mcp.servers.env":     true,
+	"mcp.servers.headers": true,
+	"webhook.headers":     true,
+	"forge.schemes":       true,
+	"forge.platforms":     true,
+}
+
+func init() {
+	for _, line := range strings.Split(clawbenchKeysData, "\n") {
+		k := strings.TrimSpace(line)
+		if k == "" {
+			continue
+		}
+		knownLeaves[k] = true
+		parts := strings.Split(k, ".")
+		for i := 1; i < len(parts); i++ {
+			knownContainers[strings.Join(parts[:i], ".")] = true
+		}
+	}
+}
+
 func isProtectedPath(path string) bool {
 	for _, p := range protectedKeys {
 		if path == p || strings.HasPrefix(path, p+".") {
@@ -78,6 +116,36 @@ func ValidateConfig(cfg map[string]any) error {
 func validateNested(path string, v any) error {
 	switch val := v.(type) {
 	case map[string]any:
+		if freeFormStringMaps[path] {
+			for k, child := range val {
+				if _, ok := child.(string); !ok {
+					return fmt.Errorf("配置项 %q 的值必须是字符串", path+"."+k)
+				}
+			}
+			return nil
+		}
+		if path == "helper_model.tasks" {
+			// Keyed by scene id (dynamic), each value carries only the two
+			// bindable fields.
+			for scene, raw := range val {
+				child, ok := raw.(map[string]any)
+				if !ok {
+					return fmt.Errorf("配置项 %q 必须是对象", "helper_model.tasks."+scene)
+				}
+				for k, cv := range child {
+					if k != "model" && k != "provider_id" {
+						return fmt.Errorf("未知的配置项 %q", "helper_model.tasks."+scene+"."+k)
+					}
+					if err := validateNested("helper_model.tasks."+k, cv); err != nil {
+						return err
+					}
+				}
+			}
+			return nil
+		}
+		if !knownContainers[path] && !knownLeaves[path] {
+			return fmt.Errorf("未知的配置项 %q", path)
+		}
 		for k, child := range val {
 			next := path + "." + k
 			if isProtectedPath(next) {
@@ -88,9 +156,23 @@ func validateNested(path string, v any) error {
 			}
 		}
 	case []any:
-		return nil
-	case string, bool, float64, int, int64, nil:
-		return nil
+		if !knownLeaves[path] && !knownContainers[path] {
+			return fmt.Errorf("未知的配置项 %q", path)
+		}
+		for _, item := range val {
+			if err := validateNested(path, item); err != nil {
+				return err
+			}
+		}
+	case string, bool, float64, int, int64:
+		if !knownLeaves[path] {
+			if knownContainers[path] {
+				return fmt.Errorf("配置项 %q 必须是对象", path)
+			}
+			return fmt.Errorf("未知的配置项 %q", path)
+		}
+	case nil:
+		return fmt.Errorf("配置项 %q 的值不能为空（null）", path)
 	default:
 		return fmt.Errorf("配置项 %q 的值类型不支持", path)
 	}

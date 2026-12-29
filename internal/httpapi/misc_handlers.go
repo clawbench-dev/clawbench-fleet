@@ -73,8 +73,10 @@ func (s *Server) handleUpdateSettings(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if s.svc.ConfigCenterURL() != prevURL {
-		if job, jobErr := s.svc.ApplyConfigCenterUnitsAsync(r.Context(), auditCtx(r)); jobErr == nil {
-			_ = job
+		if _, jobErr := s.svc.ApplyConfigCenterUnitsAsync(r.Context(), auditCtx(r)); jobErr != nil {
+			writeErr(w, http.StatusInternalServerError, "config_center_apply_failed",
+				"设置已保存，但更新纳管节点的启动参数失败："+jobErr.Error())
+			return
 		}
 	}
 	// Generate the certificate as soon as HTTPS is turned on, so the first
