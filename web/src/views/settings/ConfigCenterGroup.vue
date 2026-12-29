@@ -17,8 +17,8 @@ interface UserRow {
   updated_at: string
 }
 
-const dirty = computed(() => groupDirty('configCenter'))
-const busy = computed(() => savingGroups.value.includes('configCenter'))
+const dirty = computed(() => groupDirty('config-center'))
+const busy = computed(() => savingGroups.value.includes('config-center'))
 
 const draftText = ref('{}')
 const versions = ref<VersionRow[]>([])
@@ -30,7 +30,7 @@ const userText = ref('{}')
 const userBusy = ref(false)
 
 async function save() {
-  const err = await saveGroup('configCenter')
+  const err = await saveGroup('config-center')
   if (err) toast(err, 'error')
 }
 
@@ -178,7 +178,7 @@ onMounted(loadCenter)
           </button>
         </div>
       </div>
-      <textarea v-model="draftText" class="input mono" rows="14" spellcheck="false" />
+      <textarea v-model="draftText" class="textarea mono" rows="14" spellcheck="false" />
       <div class="row" style="margin-top: 8px">
         <input v-model="note" class="input" placeholder="版本说明（可选）" />
       </div>
@@ -222,7 +222,7 @@ onMounted(loadCenter)
           <input v-model="userIdentity" class="input mono" placeholder="例如 alice 或 10086" />
         </div>
       </div>
-      <textarea v-model="userText" class="input mono" rows="6" spellcheck="false" style="margin-top: 8px" />
+      <textarea v-model="userText" class="textarea mono" rows="6" spellcheck="false" style="margin-top: 8px" />
       <table v-if="users.length" class="table" style="margin-top: 12px">
         <thead>
           <tr><th>用户</th><th>更新时间</th><th></th></tr>

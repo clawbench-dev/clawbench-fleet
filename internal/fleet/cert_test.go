@@ -110,7 +110,7 @@ func TestEnsureCertificateSkippedWhenDisabled(t *testing.T) {
 	}
 }
 
-func TestTenantConfigWrittenIntoInstanceFile(t *testing.T) {
+func TestTenantConfigNotWrittenIntoInstanceFile(t *testing.T) {
 	svc, _ := newTestService(t)
 	ctx := context.Background()
 	tenant, _, err := svc.CreateTenant(ctx, CreateTenantInput{
@@ -135,9 +135,11 @@ func TestTenantConfigWrittenIntoInstanceFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	text := string(raw)
-	for _, want := range []string{"page_size: 50", "panel_opacity: 0.5", "enabled: true"} {
-		if !contains(text, want) {
-			t.Fatalf("config.yaml missing %q:\n%s", want, text)
+	// Enterprise entries now come from the config center; the platform only
+	// writes its own local fields.
+	for _, leaked := range []string{"page_size: 50", "panel_opacity: 0.5", "enabled: true"} {
+		if contains(text, leaked) {
+			t.Fatalf("enterprise config entry %q leaked into config.yaml:\n%s", leaked, text)
 		}
 	}
 	// The platform's own keys must still be there.

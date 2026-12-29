@@ -49,7 +49,7 @@ const panels: Record<GroupKey, Component> = {
   upgrade: UpgradeGroup,
   access: AccessGroup,
   config: ConfigGroup,
-  configCenter: ConfigCenterGroup,
+  'config-center': ConfigCenterGroup,
 }
 
 const panel = computed(() => panels[active.value])

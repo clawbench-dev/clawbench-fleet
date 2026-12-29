@@ -121,7 +121,7 @@ func (s *Service) ApplyConfigCenterUnitsAsync(ctx context.Context, ac AuditConte
 		}
 		itemIDs = append(itemIDs, itemID)
 	}
-	go s.runApplyConfigCenter(ctx, job.ID, targets, itemIDs, ac)
+	go s.runApplyConfigCenter(context.WithoutCancel(ctx), job.ID, targets, itemIDs, ac)
 	return job, nil
 }
 
