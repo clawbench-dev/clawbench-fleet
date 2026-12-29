@@ -1,10 +1,10 @@
-import { Archive, ArrowUpCircle, Cpu, Globe, ListChecks, Server } from 'lucide-vue-next'
+import { Archive, ArrowUpCircle, Cpu, Globe, Server } from 'lucide-vue-next'
 import type { Component } from 'vue'
 import type { Settings } from '../../types'
 
 // GroupKey names one sub-menu entry of the settings page. The router, the
 // sub-menu and the save logic all key off these strings.
-export type GroupKey = 'resources' | 'backup' | 'upgrade' | 'access' | 'config' | 'config-center'
+export type GroupKey = 'resources' | 'backup' | 'upgrade' | 'access' | 'config-center'
 
 export interface GroupDef {
   key: GroupKey
@@ -83,15 +83,6 @@ export const groups: GroupDef[] = [
       'guest_help',
     ],
     saved: '已保存；地址和自助页立即生效，HTTPS 和端口转发要点「下发到所有实例」，SSH 开关只影响以后新建的租户',
-  },
-  {
-    key: 'config',
-    path: '/settings/config',
-    label: '统一配置',
-    sub: '写进每个实例 config.yaml 的配置项，员工改不动',
-    icon: ListChecks,
-    fields: null,
-    saved: '已保存，还没下发到实例；点「下发到所有实例」才会写进实例',
   },
   {
     key: 'config-center',

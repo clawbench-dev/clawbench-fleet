@@ -6,7 +6,6 @@ import LoadingState from '../components/LoadingState.vue'
 import { groups, type GroupKey } from './settings/groups'
 import AccessGroup from './settings/AccessGroup.vue'
 import BackupGroup from './settings/BackupGroup.vue'
-import ConfigGroup from './settings/ConfigGroup.vue'
 import ConfigCenterGroup from './settings/ConfigCenterGroup.vue'
 import ResourcesGroup from './settings/ResourcesGroup.vue'
 import UpgradeGroup from './settings/UpgradeGroup.vue'
@@ -26,6 +25,9 @@ const router = useRouter()
 
 const active = computed<GroupKey>(() => {
   const raw = String(route.params.group || '')
+  // The old "unified config" page is gone; its bookmarks land on the config
+  // center instead of silently bouncing to the first group.
+  if (raw === 'config') return 'config-center'
   const found = groups.find((g) => g.key === raw)
   return found ? found.key : groups[0].key
 })
@@ -48,7 +50,6 @@ const panels: Record<GroupKey, Component> = {
   backup: BackupGroup,
   upgrade: UpgradeGroup,
   access: AccessGroup,
-  config: ConfigGroup,
   'config-center': ConfigCenterGroup,
 }
 

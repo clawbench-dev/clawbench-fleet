@@ -1,8 +1,9 @@
 import { reactive, ref } from 'vue'
 import { api, errorMessage } from '../../api'
 import { toast } from '../../stores/toast'
-import type { CertificateInfo, ConfigEntry, Job, Settings, SSHStatus } from '../../types'
+import type { CertificateInfo, Job, Settings, SSHStatus } from '../../types'
 import { groupByKey, groups, type GroupKey } from './groups'
+import { configCenterDirty } from './configCenterState'
 
 export interface SettingsMeta {
   ssh_status: SSHStatus
@@ -55,8 +56,6 @@ export const form = ref<Settings>(blankSettings())
 // per group instead of per page.
 export const saved = ref<Settings>(blankSettings())
 export const loaded = ref(false)
-export const tenantConfig = ref<ConfigEntry[]>([])
-export const savedConfig = ref<ConfigEntry[]>([])
 export const cert = ref<CertificateInfo | null>(null)
 export const meta = ref<SettingsMeta | null>(null)
 export const loading = ref(true)
@@ -73,27 +72,9 @@ export function fieldChanged(key: keyof Settings): boolean {
   return String(form.value[key] ?? '') !== String(saved.value[key] ?? '')
 }
 
-function cleanedConfig(entries: ConfigEntry[]): ConfigEntry[] {
-  return entries.filter((e) => e.key.trim() || e.value.trim())
-}
-
-// configSignature makes the comparison ignore blank rows and stray spaces
-// around keys, which the server trims away anyway.
-function configSignature(entries: ConfigEntry[]): string {
-  return entries
-    .filter((e) => e.key.trim() || e.value.trim())
-    .map((e) => `${e.key.trim()}\u0000${e.value}`)
-    .join('\u0001')
-}
-
-export function configDirty(): boolean {
-  return configSignature(tenantConfig.value) !== configSignature(savedConfig.value)
-}
-
 export function groupDirty(key: GroupKey): boolean {
   const g = groupByKey(key)
-  if (g.fields) return g.fields.some(fieldChanged)
-  if (key === 'config') return configDirty()
+  if (g.fields) return g.fields.some(fieldChanged) || (key === 'config-center' && configCenterDirty())
   return false
 }
 
@@ -105,13 +86,11 @@ export async function loadSettings() {
   // Remember what the operator has typed but not saved: a reload must not throw
   // that away. Only the groups still in sync with the server are refreshed.
   const dirtyFields = new Set<keyof Settings>()
-  let keepConfig = false
   if (loaded.value) {
     for (const g of groups) {
       if (!g.fields) continue
       for (const f of g.fields) if (fieldChanged(f)) dirtyFields.add(f)
     }
-    keepConfig = configDirty()
   }
 
   loading.value = true
@@ -129,14 +108,11 @@ export async function loadSettings() {
       fleet_version: string
       ssh_status: SSHStatus
       certificate: CertificateInfo
-      tenant_config: ConfigEntry[]
     }>('/settings')
     const next = { ...res.settings } as unknown as Record<string, unknown>
     for (const f of dirtyFields) next[f] = form.value[f]
     form.value = next as unknown as Settings
     saved.value = { ...res.settings }
-    if (!keepConfig) tenantConfig.value = (res.tenant_config || []).map((e) => ({ ...e }))
-    savedConfig.value = (res.tenant_config || []).map((e) => ({ ...e }))
     cert.value = res.certificate
     meta.value = { ssh_status: res.ssh_status }
     loaded.value = true
@@ -154,7 +130,6 @@ export async function loadSettings() {
 // in other groups, so only this group's fields are taken from it.
 export async function saveGroup(key: GroupKey, opts: { quiet?: boolean } = {}): Promise<string> {
   const g = groupByKey(key)
-  if (key === 'config') return saveConfig(opts)
   if (!g.fields) return ''
   savingGroups.value = [...savingGroups.value, key]
   try {
@@ -176,26 +151,6 @@ export async function saveGroup(key: GroupKey, opts: { quiet?: boolean } = {}): 
     return errorMessage(e, '保存失败')
   } finally {
     savingGroups.value = savingGroups.value.filter((k) => k !== key)
-  }
-}
-
-async function saveConfig(opts: { quiet?: boolean }): Promise<string> {
-  savingGroups.value = [...savingGroups.value, 'config']
-  const sent = cleanedConfig(tenantConfig.value).map((e) => ({ ...e }))
-  try {
-    const res = await api.put<{ tenant_config: ConfigEntry[] }>('/settings/tenant-config', {
-      entries: sent,
-    })
-    const got = (res.tenant_config || []).map((e) => ({ ...e }))
-    // Same rule as saveGroup: keep the rows the operator is still editing.
-    if (configSignature(tenantConfig.value) === configSignature(sent)) tenantConfig.value = got
-    savedConfig.value = got
-    if (!opts.quiet) toast(groupByKey('config').saved, 'success')
-    return ''
-  } catch (e) {
-    return errorMessage(e, '统一配置保存失败')
-  } finally {
-    savingGroups.value = savingGroups.value.filter((k) => k !== 'config')
   }
 }
 

@@ -1,103 +1,157 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
+import Modal from '../../components/Modal.vue'
 import SaveBar from './SaveBar.vue'
 import { form, groupDirty, saveGroup, savingGroups } from './state'
+import {
+  centerLoadError,
+  centerLoaded,
+  centerLoading,
+  clearUserForm,
+  draftDirty,
+  draftText,
+  markUserSaved,
+  note,
+  savedDraftText,
+  setDraftText,
+  userDirty,
+  userIdentity,
+  userText,
+  users,
+  versions,
+  type UserRow,
+  type VersionRow,
+} from './configCenterState'
+import { parseJSONObject } from './configCenterUtils'
 import { api, errorMessage } from '../../api'
 import { toast } from '../../stores/toast'
-
-interface VersionRow {
-  version: number
-  published_at: string
-  published_by: string
-  note: string
-}
-interface UserRow {
-  identity: string
-  config: Record<string, unknown>
-  updated_at: string
-}
 
 const dirty = computed(() => groupDirty('config-center'))
 const busy = computed(() => savingGroups.value.includes('config-center'))
 
-const draftText = ref('{}')
-const versions = ref<VersionRow[]>([])
-const users = ref<UserRow[]>([])
-const note = ref('')
+const draftBusy = ref(false)
 const publishBusy = ref(false)
-const userIdentity = ref('')
-const userText = ref('{}')
+const rollbackBusy = ref<number | null>(null)
 const userBusy = ref(false)
+const deleteBusy = ref('')
+
+const confirmState = ref<{ title: string; message: string; action: () => Promise<void> } | null>(null)
+const confirmBusy = ref(false)
 
 async function save() {
   const err = await saveGroup('config-center')
   if (err) toast(err, 'error')
 }
 
-async function loadCenter() {
+async function loadCenter(forceDraft = false) {
+  centerLoading.value = true
+  centerLoadError.value = ''
   try {
-    const draft = await api.get<{ config: Record<string, unknown> }>('/config-center/admin/draft')
-    draftText.value = JSON.stringify(draft.config || {}, null, 2)
-    const vs = await api.get<{ versions: VersionRow[] }>('/config-center/admin/versions')
+    // The three reads are independent: run them together so a slow one does
+    // not serialize the page.
+    const [draft, vs, us] = await Promise.all([
+      api.get<{ config: Record<string, unknown> }>('/config-center/admin/draft'),
+      api.get<{ versions: VersionRow[] }>('/config-center/admin/versions'),
+      api.get<{ users: UserRow[] }>('/config-center/admin/users'),
+    ])
+    // Never overwrite an unsaved draft edit with the server's old copy.
+    if (forceDraft || !draftDirty.value) {
+      setDraftText(JSON.stringify(draft.config || {}, null, 2))
+    }
     versions.value = vs.versions || []
-    const us = await api.get<{ users: UserRow[] }>('/config-center/admin/users')
     users.value = us.users || []
+    centerLoaded.value = true
   } catch (e) {
-    toast(errorMessage(e, '读取配置中心失败'), 'error')
+    centerLoaded.value = false
+    centerLoadError.value = errorMessage(e, '读取配置中心失败')
+    toast(centerLoadError.value, 'error')
+  } finally {
+    centerLoading.value = false
   }
 }
 
-function parseJSON(text: string): Record<string, unknown> | null {
+function askConfirm(title: string, message: string, action: () => Promise<void>) {
+  confirmState.value = { title, message, action }
+}
+
+function closeConfirm() {
+  if (!confirmBusy.value) confirmState.value = null
+}
+
+async function runConfirm() {
+  if (!confirmState.value) return
+  const action = confirmState.value.action
+  confirmBusy.value = true
   try {
-    const v = JSON.parse(text || '{}')
-    if (!v || typeof v !== 'object' || Array.isArray(v)) throw new Error('必须是一个对象')
-    return v as Record<string, unknown>
-  } catch (e) {
-    toast('配置不是合法的 JSON 对象：' + errorMessage(e), 'error')
-    return null
+    await action()
+    confirmState.value = null
+  } finally {
+    confirmBusy.value = false
   }
 }
 
 async function saveDraft() {
-  const cfg = parseJSON(draftText.value)
-  if (!cfg) return
+  const parsed = parseJSONObject(draftText.value, '企业配置')
+  if (!parsed.ok) {
+    toast(parsed.error, 'error')
+    return
+  }
+  draftBusy.value = true
   try {
-    await api.put('/config-center/admin/draft', { config: cfg })
+    await api.put('/config-center/admin/draft', { config: parsed.value })
+    savedDraftText.value = draftText.value
     toast('草稿已保存', 'success')
   } catch (e) {
     toast(errorMessage(e, '保存草稿失败'), 'error')
-  }
-}
-
-async function publish() {
-  const cfg = parseJSON(draftText.value)
-  if (!cfg) return
-  publishBusy.value = true
-  try {
-    await api.post('/config-center/admin/publish', { config: cfg, note: note.value })
-    toast('已发布新版本', 'success')
-    note.value = ''
-    await loadCenter()
-  } catch (e) {
-    toast(errorMessage(e, '发布失败'), 'error')
   } finally {
-    publishBusy.value = false
+    draftBusy.value = false
   }
 }
 
-async function rollback(v: number) {
-  try {
-    await api.post(`/config-center/admin/versions/${v}/rollback`)
-    toast(`已回滚到版本 ${v}`, 'success')
-    await loadCenter()
-  } catch (e) {
-    toast(errorMessage(e, '回滚失败'), 'error')
+function publish() {
+  const parsed = parseJSONObject(draftText.value, '企业配置')
+  if (!parsed.ok) {
+    toast(parsed.error, 'error')
+    return
   }
+  const cfg = parsed.value
+  askConfirm('发布新版本', '确认把当前配置发布为新版本？已运行的节点需要手动同步后才会更新。', async () => {
+    publishBusy.value = true
+    try {
+      // Save the draft first: publishing an ad-hoc config without persisting
+      // it left the server draft stale and the next reload overwrote the
+      // editor with the old content.
+      await api.put('/config-center/admin/draft', { config: cfg })
+      savedDraftText.value = draftText.value
+      await api.post('/config-center/admin/publish', { config: cfg, note: note.value })
+      toast('已发布新版本', 'success')
+      note.value = ''
+      await loadCenter(true)
+    } catch (e) {
+      toast(errorMessage(e, '发布失败'), 'error')
+    } finally {
+      publishBusy.value = false
+    }
+  })
+}
+
+function rollback(v: number) {
+  askConfirm(`回滚到版本 #${v}`, `确认回滚到版本 #${v}？系统会以这个版本的内容发布成一个新版本，历史记录不会删除。`, async () => {
+    rollbackBusy.value = v
+    try {
+      await api.post(`/config-center/admin/versions/${v}/rollback`)
+      toast(`已回滚到版本 ${v}`, 'success')
+      await loadCenter(false)
+    } catch (e) {
+      toast(errorMessage(e, '回滚失败'), 'error')
+    } finally {
+      rollbackBusy.value = null
+    }
+  })
 }
 
 function editUser(u: UserRow) {
-  userIdentity.value = u.identity
-  userText.value = JSON.stringify(u.config || {}, null, 2)
+  markUserSaved(u.identity, JSON.stringify(u.config || {}, null, 2))
 }
 
 async function saveUser() {
@@ -106,13 +160,17 @@ async function saveUser() {
     toast('先填用户标识', 'error')
     return
   }
-  const cfg = parseJSON(userText.value)
-  if (!cfg) return
+  const parsed = parseJSONObject(userText.value, '用户配置')
+  if (!parsed.ok) {
+    toast(parsed.error, 'error')
+    return
+  }
   userBusy.value = true
   try {
-    await api.put(`/config-center/admin/users/${encodeURIComponent(identity)}`, { config: cfg })
+    await api.put(`/config-center/admin/users/${encodeURIComponent(identity)}`, { config: parsed.value })
+    markUserSaved(identity, userText.value)
     toast('用户配置已保存', 'success')
-    await loadCenter()
+    await loadCenter(false)
   } catch (e) {
     toast(errorMessage(e, '保存失败'), 'error')
   } finally {
@@ -120,17 +178,25 @@ async function saveUser() {
   }
 }
 
-async function deleteUser(identity: string) {
-  try {
-    await api.del(`/config-center/admin/users/${encodeURIComponent(identity)}`)
-    toast('已删除用户配置', 'success')
-    await loadCenter()
-  } catch (e) {
-    toast(errorMessage(e, '删除失败'), 'error')
-  }
+function deleteUser(identity: string) {
+  askConfirm(`删除用户配置：${identity}`, `确认删除 ${identity} 的专属配置？该用户登录后会回到企业默认配置。`, async () => {
+    deleteBusy.value = identity
+    try {
+      await api.del(`/config-center/admin/users/${encodeURIComponent(identity)}`)
+      toast('已删除用户配置', 'success')
+      // Deleting the user currently open in the editor must not leave their
+      // JSON in the form to be accidentally saved back.
+      if (userIdentity.value.trim() === identity) clearUserForm()
+      await loadCenter(false)
+    } catch (e) {
+      toast(errorMessage(e, '删除失败'), 'error')
+    } finally {
+      deleteBusy.value = ''
+    }
+  })
 }
 
-onMounted(loadCenter)
+onMounted(() => loadCenter(false))
 </script>
 
 <template>
@@ -165,79 +231,129 @@ onMounted(loadCenter)
 
     <SaveBar :dirty="dirty" :saving="busy" @save="save" />
 
-    <div class="card">
-      <div class="card-header">
-        <div>
-          <div class="card-title">企业配置内容</div>
-          <div class="card-sub">一个 JSON 对象，结构同 ClawBench 的 config.yaml；端口、密码等本机字段不能写在这里</div>
-        </div>
+    <div v-if="centerLoading && !centerLoaded" class="card">
+      <div class="small muted-2">正在读取配置中心内容…</div>
+    </div>
+
+    <div v-else-if="!centerLoaded" class="card" style="border-color: rgba(255, 107, 107, 0.4)">
+      <div class="row-between">
         <div class="row">
-          <button class="btn btn-sm" type="button" @click="saveDraft">保存草稿</button>
-          <button class="btn btn-sm btn-primary" type="button" :disabled="publishBusy" @click="publish">
-            {{ publishBusy ? '发布中…' : '发布新版本' }}
-          </button>
+          <span>{{ centerLoadError || '配置中心内容没能加载出来' }}</span>
         </div>
-      </div>
-      <textarea v-model="draftText" class="textarea mono" rows="14" spellcheck="false" />
-      <div class="row" style="margin-top: 8px">
-        <input v-model="note" class="input" placeholder="版本说明（可选）" />
+        <button class="btn btn-sm" type="button" @click="loadCenter(false)">重试</button>
       </div>
     </div>
 
-    <div class="card">
-      <div class="card-header">
-        <div>
-          <div class="card-title">已发布版本</div>
-          <div class="card-sub">回滚会以旧内容发布成一个新版本</div>
+    <template v-else>
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <div class="card-title">企业配置内容</div>
+            <div class="card-sub">一个 JSON 对象，结构同 ClawBench 的 config.yaml；端口、密码等本机字段不能写在这里</div>
+          </div>
+          <div class="row">
+            <span v-if="draftDirty" class="small" style="color: var(--amber)">草稿有未保存修改</span>
+            <button class="btn btn-sm" type="button" :disabled="draftBusy || publishBusy || confirmBusy" @click="saveDraft">保存草稿</button>
+            <button class="btn btn-sm btn-primary" type="button" :disabled="publishBusy || draftBusy || confirmBusy" @click="publish">
+              {{ publishBusy ? '发布中…' : '发布新版本' }}
+            </button>
+          </div>
+        </div>
+        <textarea v-model="draftText" class="textarea mono" rows="14" spellcheck="false" />
+        <div class="row" style="margin-top: 8px">
+          <input v-model="note" class="input" placeholder="版本说明（可选）" />
         </div>
       </div>
-      <table v-if="versions.length" class="table">
-        <thead>
-          <tr><th>版本</th><th>时间</th><th>发布人</th><th>说明</th><th></th></tr>
-        </thead>
-        <tbody>
-          <tr v-for="v in versions" :key="v.version">
-            <td>#{{ v.version }}</td>
-            <td>{{ v.published_at }}</td>
-            <td>{{ v.published_by }}</td>
-            <td>{{ v.note }}</td>
-            <td><button class="btn btn-ghost btn-sm" type="button" @click="rollback(v.version)">回滚到此版本</button></td>
-          </tr>
-        </tbody>
-      </table>
-      <div v-else class="small muted-2">还没有发布过配置</div>
-    </div>
 
-    <div class="card">
-      <div class="card-header">
-        <div>
-          <div class="card-title">用户级配置</div>
-          <div class="card-sub">登录后按用户身份下发，覆盖企业配置里的同名项</div>
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <div class="card-title">已发布版本</div>
+            <div class="card-sub">回滚会以旧内容发布成一个新版本</div>
+          </div>
         </div>
-        <button class="btn btn-sm btn-primary" type="button" :disabled="userBusy" @click="saveUser">保存用户配置</button>
+        <table v-if="versions.length" class="table">
+          <thead>
+            <tr><th>版本</th><th>时间</th><th>发布人</th><th>说明</th><th></th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="v in versions" :key="v.version">
+              <td>#{{ v.version }}</td>
+              <td>{{ v.published_at }}</td>
+              <td>{{ v.published_by }}</td>
+              <td>{{ v.note }}</td>
+              <td>
+                <button
+                  class="btn btn-ghost btn-sm"
+                  type="button"
+                  :disabled="rollbackBusy !== null || confirmBusy"
+                  @click="rollback(v.version)"
+                >
+                  {{ rollbackBusy === v.version ? '回滚中…' : '回滚到此版本' }}
+                </button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
+        <div v-else class="small muted-2">还没有发布过配置</div>
       </div>
-      <div class="form-grid">
-        <div class="field">
-          <label>用户标识（工号 / 用户名 / 邮箱）</label>
-          <input v-model="userIdentity" class="input mono" placeholder="例如 alice 或 10086" />
+
+      <div class="card">
+        <div class="card-header">
+          <div>
+            <div class="card-title">用户级配置</div>
+            <div class="card-sub">登录后按用户身份下发，覆盖企业配置里的同名项</div>
+          </div>
+          <div class="row">
+            <span v-if="userDirty" class="small" style="color: var(--amber)">用户配置有未保存修改</span>
+            <button class="btn btn-sm btn-primary" type="button" :disabled="userBusy || confirmBusy" @click="saveUser">保存用户配置</button>
+          </div>
         </div>
+        <div class="form-grid">
+          <div class="field">
+            <label>用户标识（工号 / 用户名 / 邮箱）</label>
+            <input v-model="userIdentity" class="input mono" placeholder="例如 alice 或 10086" />
+          </div>
+        </div>
+        <textarea v-model="userText" class="textarea mono" rows="6" spellcheck="false" style="margin-top: 8px" />
+        <table v-if="users.length" class="table" style="margin-top: 12px">
+          <thead>
+            <tr><th>用户</th><th>更新时间</th><th></th></tr>
+          </thead>
+          <tbody>
+            <tr v-for="u in users" :key="u.identity">
+              <td>{{ u.identity }}</td>
+              <td>{{ u.updated_at }}</td>
+              <td class="row">
+                <button class="btn btn-ghost btn-sm" type="button" @click="editUser(u)">编辑</button>
+                <button
+                  class="btn btn-ghost btn-sm"
+                  type="button"
+                  :disabled="deleteBusy === u.identity || confirmBusy"
+                  @click="deleteUser(u.identity)"
+                >
+                  {{ deleteBusy === u.identity ? '删除中…' : '删除' }}
+                </button>
+              </td>
+            </tr>
+          </tbody>
+        </table>
       </div>
-      <textarea v-model="userText" class="textarea mono" rows="6" spellcheck="false" style="margin-top: 8px" />
-      <table v-if="users.length" class="table" style="margin-top: 12px">
-        <thead>
-          <tr><th>用户</th><th>更新时间</th><th></th></tr>
-        </thead>
-        <tbody>
-          <tr v-for="u in users" :key="u.identity">
-            <td>{{ u.identity }}</td>
-            <td>{{ u.updated_at }}</td>
-            <td class="row">
-              <button class="btn btn-ghost btn-sm" type="button" @click="editUser(u)">编辑</button>
-              <button class="btn btn-ghost btn-sm" type="button" @click="deleteUser(u.identity)">删除</button>
-            </td>
-          </tr>
-        </tbody>
-      </table>
-    </div>
+    </template>
+
+    <Modal
+      v-if="confirmState"
+      :title="confirmState.title"
+      :closable="!confirmBusy"
+      @close="closeConfirm"
+    >
+      <p class="small" style="margin: 0">{{ confirmState.message }}</p>
+      <template #footer>
+        <button class="btn" type="button" :disabled="confirmBusy" @click="closeConfirm">取消</button>
+        <button class="btn btn-primary" type="button" :disabled="confirmBusy" @click="runConfirm">
+          {{ confirmBusy ? '处理中…' : '确认' }}
+        </button>
+      </template>
+    </Modal>
   </div>
 </template>
