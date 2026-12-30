@@ -305,7 +305,31 @@ export interface MarketVersion {
   sha256: string
   size_bytes: number
   capabilities?: string[]
+  preview?: MarketPreview
   uploaded_at: string
+}
+
+/** Parsed summary of an uploaded package (per kind, see market_preview.go). */
+export interface MarketPreview {
+  kind: string
+  // apps
+  app_kind?: string
+  entry?: string
+  capabilities?: string[]
+  agents?: Array<{ id: string; name: string; description?: string; prompt?: string }>
+  mcp?: Array<{ name: string; transport: string }>
+  skills?: string[]
+  workflows?: Array<{ id: string; name: string }>
+  cards?: string[]
+  files?: number
+  // skills
+  body?: string
+  // workflows
+  description?: string
+  nodes?: Array<{ id: string; name: string; agent?: string; model?: string; prompt?: string }>
+  edges?: Array<{ from: string; to: string; label?: string; when?: string }>
+  // mcp
+  server?: Record<string, unknown>
 }
 
 export interface MarketItem {
@@ -321,6 +345,8 @@ export interface MarketItem {
   capabilities: string[]
   categories: string[]
   server?: Record<string, unknown>
+  preview?: MarketPreview
+  downloads: number
   created_at: string
   updated_at: string
   versions?: MarketVersion[]

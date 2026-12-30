@@ -74,6 +74,17 @@ export const api = {
     }
     return request<T>(path, { method: 'POST', body: form })
   },
+  // uploadMany sends several files in one request (one multipart field per file).
+  uploadMany: <T>(path: string, files: File[], fields?: Record<string, string>) => {
+    const form = new FormData()
+    for (const f of files) form.append('file', f)
+    if (fields) {
+      for (const [key, value] of Object.entries(fields)) {
+        form.append(key, value)
+      }
+    }
+    return request<T>(path, { method: 'POST', body: form })
+  },
 }
 
 export async function downloadFile(path: string, filename: string) {

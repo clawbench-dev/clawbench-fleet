@@ -92,6 +92,9 @@ export function actionLabel(action: string): string {
     'upgrade.apply': '批量升级',
     'upgrade.restart': '升级重启',
     'settings.update': '修改设置',
+    'market.upload': '上传资源',
+    'market.download': '下载资源',
+    'market.delete': '删除资源',
   }
   return map[action] || action
 }

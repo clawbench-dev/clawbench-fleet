@@ -225,6 +225,7 @@ func (s *Store) migrate() error {
 			file_path TEXT NOT NULL DEFAULT '',
 			capabilities TEXT NOT NULL DEFAULT '[]',
 			server_json TEXT NOT NULL DEFAULT '',
+			preview_json TEXT NOT NULL DEFAULT '',
 			uploaded_at TEXT NOT NULL,
 			UNIQUE (kind, item_id, version)
 		)`,
@@ -320,6 +321,14 @@ func (s *Store) migrate() error {
 		WHERE version_target LIKE 'v%' AND EXISTS (
 			SELECT 1 FROM versions v WHERE v.version = substr(tenants.version_target, 2)
 		)`); err != nil {
+		return fmt.Errorf("migrate: %w", err)
+	}
+	// Databases created before the market preview / download counter existed
+	// need the columns added: the parsed package summary and the download count.
+	if err := s.addColumnIfMissing("market_versions", "preview_json", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return fmt.Errorf("migrate: %w", err)
+	}
+	if err := s.addColumnIfMissing("market_items", "downloads", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
 	return nil

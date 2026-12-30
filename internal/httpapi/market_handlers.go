@@ -19,6 +19,11 @@ import (
 
 const maxMarketUploadBody = 60 << 20
 
+// maxMarketUploadBatchBody caps one batch upload (several packages in one
+// request). Ten packages at the per-package 50MB limit would be 500MB; 200MB
+// keeps the request bounded while still allowing a normal batch.
+const maxMarketUploadBatchBody = 200 << 20
+
 func (s *Server) handleMarketList(w http.ResponseWriter, r *http.Request) {
 	items, err := s.svc.MarketList(r.URL.Query().Get("kind"))
 	if err != nil {
@@ -68,6 +73,54 @@ func (s *Server) handleMarketUpload(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]any{fieldItem: item})
 }
 
+// handleMarketUploadBatch uploads several zip packages of one kind in one
+// request. Each file is validated independently: a bad package is reported in
+// the errors list and the rest still go through.
+func (s *Server) handleMarketUploadBatch(w http.ResponseWriter, r *http.Request) {
+	kind := r.URL.Query().Get("kind")
+	r.Body = http.MaxBytesReader(w, r.Body, maxMarketUploadBatchBody)
+	if err := r.ParseMultipartForm(32 << 20); err != nil {
+		writeErr(w, http.StatusBadRequest, "bad_upload", "读取上传文件失败："+err.Error())
+		return
+	}
+	if r.MultipartForm != nil {
+		defer func() { _ = r.MultipartForm.RemoveAll() }()
+	}
+	files := r.MultipartForm.File["file"]
+	if len(files) == 0 {
+		writeErr(w, http.StatusBadRequest, "missing_file", "请选择要上传的压缩包")
+		return
+	}
+	version := r.FormValue("version")
+	if version == "" {
+		version = r.URL.Query().Get("version")
+	}
+	type uploadError struct {
+		Filename string `json:"filename"`
+		Error    string `json:"error"`
+	}
+	items := make([]domain.MarketItem, 0, len(files))
+	errs := make([]uploadError, 0)
+	for _, header := range files {
+		file, err := header.Open()
+		if err != nil {
+			errs = append(errs, uploadError{Filename: header.Filename, Error: "读取文件失败：" + err.Error()})
+			continue
+		}
+		item, uploadErr := s.svc.UploadMarketPackage(kind, file, header.Filename, version)
+		_ = file.Close()
+		if uploadErr != nil {
+			errs = append(errs, uploadError{Filename: header.Filename, Error: uploadErr.Error()})
+			continue
+		}
+		items = append(items, *item)
+		s.svc.Audit(auditCtx(r), "market.upload", nil, map[string]any{
+			fieldKind: kind, fieldID: item.ID, fieldVersion: item.Version,
+		}, nil)
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{fieldItems: items, "errors": errs})
+}
+
 func (s *Server) handleMarketMCP(w http.ResponseWriter, r *http.Request) {
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 1<<20))
 	if err != nil {
@@ -103,6 +156,7 @@ func (s *Server) handleMarketDownload(w http.ResponseWriter, r *http.Request) {
 		writeServiceErr(w, err)
 		return
 	}
+	s.svc.RecordMarketDownload(q.Get("kind"), q.Get("id"))
 	s.svc.Audit(auditCtx(r), "market.download", nil, map[string]any{
 		fieldKind: q.Get("kind"), fieldID: q.Get("id"), fieldVersion: q.Get("version"),
 	}, nil)
@@ -180,6 +234,16 @@ func (s *Server) handlePublicSkillsIndex(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, http.StatusOK, idx)
 }
 
+func (s *Server) handlePublicWorkflowsIndex(w http.ResponseWriter, r *http.Request) {
+	idx, err := s.svc.WorkflowsIndex(s.svc.MarketBaseURL())
+	if err != nil {
+		writeErr(w, http.StatusInternalServerError, "market_error", err.Error())
+		return
+	}
+	w.Header().Set("Cache-Control", "no-store")
+	writeJSON(w, http.StatusOK, idx)
+}
+
 func (s *Server) handlePublicPackage(kind string) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		path, err := s.svc.GetMarketPackage(kind, r.PathValue("id"), r.PathValue("version"))
@@ -191,6 +255,7 @@ func (s *Server) handlePublicPackage(kind string) http.HandlerFunc {
 			writeServiceErr(w, err)
 			return
 		}
+		s.svc.RecordMarketDownload(kind, r.PathValue("id"))
 		filename := r.PathValue("id") + "-" + r.PathValue("version") + ".zip"
 		serveMarketFile(w, r, path, filename)
 	}
