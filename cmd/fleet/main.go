@@ -72,6 +72,11 @@ func run() error {
 	if _, certErr := svc.EnsureCertificate(); certErr != nil {
 		log.Printf("warning: certificate: %v", certErr)
 	}
+	// Instances run with NoNewPrivileges=true, which blocks ping's file
+	// capability; widening the ping group range lets them ping without it.
+	if pingErr := svc.EnsurePingGroupRange(); pingErr != nil {
+		log.Printf("warning: ping group range: %v", pingErr)
+	}
 
 	api := httpapi.New(svc, cfg)
 	srv := &http.Server{

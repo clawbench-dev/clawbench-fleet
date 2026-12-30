@@ -628,6 +628,7 @@ WantedBy=multi-user.target
 说明：
 
 - `NoNewPrivileges=true` 只在租户没开「允许提权」时写入。打开提权会去掉这一行并重启实例，账号自己的 sudo 权限才能用。
+- 这一行会让实例里的 `ping` 用不了：ping 靠文件上的 `cap_net_raw` 特殊权限，被内核忽略后打不开 ICMP 套接字。平台启动时会把系统的 `net.ipv4.ping_group_range` 写成 `0 2147483647`（普通账号可以直接发 ICMP），并落一个 `/etc/sysctl.d/60-clawbench-fleet-ping.conf` 让重启后仍然有效，这样不用为了 ping 去关掉 `NoNewPrivileges=true`。
 
 - 不传 `--managed`，员工可以在实例里自己重启；systemd 的 `Restart=always` 会把它重新拉起来。实例内升级会因为程序目录不可写而直接报错，版本升级统一走平台的升级中心。
 - `--port` 覆盖配置文件里的端口，员工改配置也改不了对外端口。
