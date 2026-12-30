@@ -82,9 +82,6 @@ func (s *Service) accountTargetProblem(t *domain.Tenant, name string) string {
 	if domain.ProtectedUsername(name) {
 		return "root 是系统账号，不能把租户改到它下面"
 	}
-	if domain.ProtectedUsername(t.Username) {
-		return "root 是系统账号，不能更换所属用户"
-	}
 	if err := ValidateUsername(name); err != nil {
 		return err.Error()
 	}

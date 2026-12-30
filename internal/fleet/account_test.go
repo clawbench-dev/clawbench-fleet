@@ -121,8 +121,10 @@ func TestAccountTargetProblem(t *testing.T) {
 	if got := svc.accountTargetProblem(running, "carol"); got != "" {
 		t.Fatalf("valid target reported %q", got)
 	}
-	if got := svc.accountTargetProblem(&domain.Tenant{Username: "root", Status: domain.StatusRunning}, "carol"); !strings.Contains(got, "root") {
-		t.Fatalf("protected source = %q", got)
+	// A tenant adopted from the root account can be moved off it: root itself
+	// is only protected from being the target.
+	if got := svc.accountTargetProblem(&domain.Tenant{Username: "root", Status: domain.StatusRunning}, "carol"); got != "" {
+		t.Fatalf("root source = %q", got)
 	}
 	for _, status := range []string{domain.StatusCreating, domain.StatusDeleting, domain.StatusTrashed} {
 		got := svc.accountTargetProblem(&domain.Tenant{Username: "alice", Status: status}, "carol")

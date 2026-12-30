@@ -193,6 +193,40 @@ func TestRootIsProtected(t *testing.T) {
 	}
 }
 
+// A tenant adopted from the root account can still be moved off it; only
+// targeting root is refused.
+func TestChangeTenantAccountMovesRootTenant(t *testing.T) {
+	svc, cfg := newTestService(t)
+	ctx := context.Background()
+	port := freePort(t)
+	seedExistingInstance(t, svc, cfg, "root", 0, port)
+	if _, err := svc.AdoptTenants(ctx, []string{"root"}, AuditContext{Actor: "tester"}); err != nil {
+		t.Fatal(err)
+	}
+	tenant, err := svc.Store.GetTenantByUsername("root")
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	preview, err := svc.PreviewTenantAccount(ctx, tenant.ID, "carol")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !preview.Valid {
+		t.Fatalf("preview = %+v", preview)
+	}
+	updated, err := svc.ChangeTenantAccount(ctx, tenant.ID, ChangeAccountInput{Username: "carol"}, AuditContext{Actor: "tester"})
+	if err != nil {
+		t.Fatalf("change account: %v", err)
+	}
+	if updated.Username != "carol" || svc.TenantDTO(*updated).Protected {
+		t.Fatalf("tenant = %+v", updated)
+	}
+	if updated.DataDir != svc.Cfg.TenantDataDir("carol") || !dirExists(updated.DataDir) {
+		t.Fatalf("data dir = %q", updated.DataDir)
+	}
+}
+
 // A Clawbench started with --port does not write that port back to
 // config.yaml, so the scan has to trust the listening socket instead of the
 // file. This reproduces the "all ports look like 21000" report.

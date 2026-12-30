@@ -8,6 +8,7 @@
 coverage.out
 coverage/
 coverage*.out
+/.worktrees/
 .clawbench-ci/
 .clawbench/
 .playwright-mcp/
