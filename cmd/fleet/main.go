@@ -51,7 +51,7 @@ func run() error {
 	if *devMode {
 		cfg.Dev = true
 	}
-	b, err := bootstrap(cfg, *devMode, *listen)
+	b, err := bootstrap(&cfg, *devMode, *listen)
 	if err != nil {
 		return err
 	}
@@ -133,11 +133,11 @@ type boot struct {
 
 // bootstrap finishes the configuration, opens the database and builds the
 // service. The caller owns the returned store and must close it.
-func bootstrap(cfg config.Config, devMode bool, listen string) (*boot, error) {
+func bootstrap(cfg *config.Config, devMode bool, listen string) (*boot, error) {
 	if devMode {
 		cfg.Dev = true
 	}
-	if err := applyOverrides(&cfg, devMode, listen); err != nil {
+	if err := applyOverrides(cfg, devMode, listen); err != nil {
 		return nil, err
 	}
 	if normErr := cfg.Normalize(); normErr != nil {
@@ -153,11 +153,11 @@ func bootstrap(cfg config.Config, devMode bool, listen string) (*boot, error) {
 	if err != nil {
 		return nil, fmt.Errorf("database: %w", err)
 	}
-	sys := newSystem(cfg)
+	sys := newSystem(*cfg)
 	// Migrate the legacy unified config into the config center draft before
 	// fleet.New loads the (now cleared) tenant-config cache, so the in-memory
 	// state and the database agree.
-	def := fleet.SettingsFromConfig(cfg)
+	def := fleet.SettingsFromConfig(*cfg)
 	stg, stgErr := st.LoadSettings(def)
 	if stgErr != nil {
 		_ = st.Close()
@@ -166,7 +166,7 @@ func bootstrap(cfg config.Config, devMode bool, listen string) (*boot, error) {
 	if migErr := configcenter.New(st).MigrateLegacyTenantConfig(stg.HostConfigCenter); migErr != nil {
 		log.Printf("warning: config center migration: %v", migErr)
 	}
-	svc, err := fleet.New(cfg, st, sys)
+	svc, err := fleet.New(*cfg, st, sys)
 	if err != nil {
 		_ = st.Close()
 		return nil, fmt.Errorf("service: %w", err)

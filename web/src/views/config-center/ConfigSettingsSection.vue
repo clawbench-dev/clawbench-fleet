@@ -56,6 +56,6 @@ async function save() {
       </div>
     </div>
 
-    <SaveBar :dirty="centerSettingsDirty" :saving="centerSaving" @save="save" />
+    <SaveBar :dirty="centerSettingsDirty" :saving="centerSaving" label="这一页" @save="save" />
   </div>
 </template>

@@ -12,7 +12,7 @@ import {
   users,
   type UserRow,
 } from '../settings/configCenterState'
-import { parseJSONObject } from '../settings/configCenterUtils'
+import { formatTime, parseJSONObject } from '../settings/configCenterUtils'
 import { api, errorMessage } from '../../api'
 import { toast } from '../../stores/toast'
 
@@ -128,7 +128,7 @@ function deleteUser(identity: string) {
             <td>{{ p.employee_id || '—' }}</td>
             <td>{{ p.title || '—' }}</td>
             <td>{{ p.source || '—' }}</td>
-            <td>{{ p.verified_at || p.updated_at }}</td>
+            <td>{{ formatTime(p.verified_at || p.updated_at) }}</td>
           </tr>
         </tbody>
       </table>

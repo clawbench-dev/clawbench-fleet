@@ -84,3 +84,11 @@ export function parseJSONObject(text: string, label: string): ParseResult {
     return { ok: false, value: {}, error: `${label}不是合法的 JSON：${detail}` }
   }
 }
+
+// formatTime turns the RFC3339 timestamps the server returns into something
+// readable in a narrow table cell; empty values show a dash.
+export function formatTime(value: string | undefined | null): string {
+  const s = String(value || '').trim()
+  if (!s) return '—'
+  return s.replace('T', ' ').replace(/Z$/, '')
+}

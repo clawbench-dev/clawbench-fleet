@@ -2,6 +2,7 @@
 import { ref } from 'vue'
 import Modal from '../../components/Modal.vue'
 import { deleteInstance, instances, instancesError, instancesLoading, loadInstances } from '../settings/configCenterState'
+import { formatTime } from '../settings/configCenterUtils'
 import { toast } from '../../stores/toast'
 
 const deleteBusy = ref('')
@@ -46,7 +47,7 @@ function remove(id: string) {
     <div class="card">
       <div class="card-header">
         <div>
-          <div class="card-title">接入实例</div>
+          <div class="card-title">实例列表</div>
           <div class="card-sub">每台实例每 30 秒向配置中心报到一次；超过 90 秒没有心跳显示为离线。这里不依赖机队纳管，任何指向本配置中心的实例都会出现</div>
         </div>
         <button class="btn btn-sm" type="button" :disabled="instancesLoading" @click="loadInstances">
@@ -62,7 +63,7 @@ function remove(id: string) {
       <table v-if="instances.length" class="table">
         <thead>
           <tr>
-            <th>状态</th><th>实例名</th><th>主机名</th><th>程序版本</th><th>已同步配置版本</th><th>最后心跳</th><th>首次接入</th><th></th>
+            <th>状态</th><th>实例</th><th>程序版本</th><th>已同步配置</th><th>最后心跳</th><th></th>
           </tr>
         </thead>
         <tbody>
@@ -73,14 +74,12 @@ function remove(id: string) {
               </span>
             </td>
             <td>
-              <div>{{ inst.name || '—' }}</div>
-              <div class="small muted-2 mono">{{ inst.instance_id }}</div>
+              <div>{{ inst.name || inst.hostname || '—' }}</div>
+              <div class="small muted-2 mono">{{ inst.hostname }} · {{ inst.instance_id }}</div>
             </td>
-            <td>{{ inst.hostname || '—' }}</td>
             <td>{{ inst.version || '—' }}</td>
             <td>{{ inst.applied_config_version ? '#' + inst.applied_config_version : '—' }}</td>
-            <td>{{ inst.last_seen_at || '—' }}</td>
-            <td>{{ inst.first_seen_at || '—' }}</td>
+            <td :title="inst.first_seen_at ? '首次接入：' + formatTime(inst.first_seen_at) : ''">{{ formatTime(inst.last_seen_at) }}</td>
             <td>
               <button
                 class="btn btn-ghost btn-sm"

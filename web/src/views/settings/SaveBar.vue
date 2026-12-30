@@ -3,7 +3,7 @@ import { LoaderCircle, Save } from 'lucide-vue-next'
 
 // SaveBar is the only thing that signals "this group has a save step". Groups
 // that take effect on click render no SaveBar at all.
-const props = defineProps<{ dirty: boolean; saving: boolean }>()
+const props = defineProps<{ dirty: boolean; saving: boolean; label?: string }>()
 const emit = defineEmits<{ save: [] }>()
 </script>
 
@@ -12,7 +12,7 @@ const emit = defineEmits<{ save: [] }>()
     <div class="save-bar-note">
       <span v-if="props.dirty" class="unsaved-dot" />
       <span class="small" :class="props.dirty ? 'unsaved-text' : 'muted-2'">
-        {{ props.dirty ? '这一组有改过但还没保存' : '没有未保存的改动' }}
+        {{ props.dirty ? (props.label || '这一组') + '有改过但还没保存' : '没有未保存的改动' }}
       </span>
     </div>
     <button class="btn" type="button" :disabled="props.saving || !props.dirty" @click="emit('save')">
