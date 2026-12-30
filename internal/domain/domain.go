@@ -208,6 +208,16 @@ type Settings struct {
 	// TLSCertDir is where the shared certificate lives. Empty means
 	// "<data_dir>/certs", and the platform generates a self-signed pair there.
 	TLSCertDir string `json:"tls_cert_dir"`
+	// HostConfigCenter turns this platform into the enterprise config center
+	// (the single source that Clawbench instances pull their initial config
+	// from). ConfigCenterPublicURL is the address instances and employee
+	// browsers use to reach it.
+	HostConfigCenter      bool   `json:"host_config_center"`
+	ConfigCenterPublicURL string `json:"config_center_public_url"`
+	// TenantConfigCenterURL is the config-center address written into managed
+	// instances' startup arguments. Empty falls back to ConfigCenterPublicURL
+	// when this platform hosts the config center.
+	TenantConfigCenterURL string `json:"tenant_config_center_url"`
 }
 
 // ConfigEntry is one key/value pair written into a tenant's config.yaml. Key

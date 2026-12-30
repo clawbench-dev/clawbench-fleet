@@ -12,6 +12,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -210,7 +211,76 @@ func validateSettings(s domain.Settings) error {
 	if err := validateTLS(s); err != nil {
 		return err
 	}
+	if err := validateConfigCenterSettings(s); err != nil {
+		return err
+	}
 	return validateRetentionSettings(s)
+}
+
+func validateConfigCenterSettings(s domain.Settings) error {
+	if s.HostConfigCenter {
+		if err := validateReachableURL(s.ConfigCenterPublicURL); err != nil {
+			return fmt.Errorf("企业配置中心对外地址不合法：%w", err)
+		}
+	}
+	if strings.TrimSpace(s.TenantConfigCenterURL) != "" {
+		if err := validateReachableURL(s.TenantConfigCenterURL); err != nil {
+			return fmt.Errorf("给纳管节点下发的配置中心地址不合法：%w", err)
+		}
+	}
+	return nil
+}
+
+// validateReachableURL requires an http(s) URL whose host is not loopback or
+// unspecified: both employee browsers (OIDC redirect) and other nodes must be
+// able to reach the config center, so 127.0.0.1/localhost/0.0.0.0 would
+// silently break them. Non-standard numeric hosts (decimal, hex, octal, short
+// forms like 127.1) are rejected too — resolvers accept them, so checking only
+// the textual "127." prefix is not enough.
+func validateReachableURL(raw string) error {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return errors.New("不能为空")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return errors.New("必须是 http:// 或 https:// 开头的地址")
+	}
+	host := strings.ToLower(u.Hostname())
+	host = strings.TrimSuffix(host, ".")
+	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return errors.New("不能填本机回环地址，节点和员工浏览器都要能访问到")
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.IsLoopback() || ip.IsUnspecified() {
+			return errors.New("不能填本机回环或未指定地址（如 127.0.0.1、0.0.0.0、::），节点和员工浏览器都要能访问到")
+		}
+		return nil
+	}
+	if looksNumericHost(host) {
+		return errors.New("不能填数字形式的本机地址，请填节点和员工浏览器能访问到的主机名或 IP")
+	}
+	return nil
+}
+
+// looksNumericHost reports whether every dot-separated label parses as a
+// number (decimal, 0x hex, or 0 octal). Such hosts are interpreted by
+// resolvers as IPv4 addresses, so they can spell loopback/unspecified without
+// looking like it.
+func looksNumericHost(host string) bool {
+	parts := strings.Split(host, ".")
+	if len(parts) == 0 {
+		return false
+	}
+	for _, p := range parts {
+		if p == "" {
+			return false
+		}
+		if _, err := strconv.ParseUint(p, 0, 64); err != nil {
+			return false
+		}
+	}
+	return true
 }
 
 func validateTLS(s domain.Settings) error {
@@ -229,12 +299,17 @@ var configKeyRe = regexp.MustCompile(`^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$`)
 // generic key/value table would fight with port changes, password resets and
 // the certificate distribution.
 var reservedConfigKeys = map[string]bool{
-	"port":                 true,
-	"host":                 true,
-	"password":             true,
-	"tls.cert_dir":         true,
-	"port_forward":         true,
-	"port_forward.enabled": true,
+	"port":                       true,
+	"host":                       true,
+	"password":                   true,
+	"tls.cert_dir":               true,
+	"port_forward":               true,
+	"port_forward.enabled":       true,
+	"config_center":              true,
+	"config_center.url":          true,
+	"config_center.last_sync_at": true,
+	"config_center.last_version": true,
+	"config_center.last_error":   true,
 }
 
 func validateTenantConfig(entries []domain.ConfigEntry) error {
@@ -344,6 +419,19 @@ func (s *Service) TenantConfig() []domain.ConfigEntry {
 	out := make([]domain.ConfigEntry, len(s.tenantConfig))
 	copy(out, s.tenantConfig)
 	return out
+}
+
+// RefreshTenantConfig reloads the legacy unified-config cache from the store
+// without writing anything (used after a runtime migration).
+func (s *Service) RefreshTenantConfig() error {
+	entries, err := s.Store.LoadTenantConfig()
+	if err != nil {
+		return err
+	}
+	s.configMu.Lock()
+	s.tenantConfig = entries
+	s.configMu.Unlock()
+	return nil
 }
 
 // UpdateTenantConfig validates and saves the unified config. Nothing is pushed
@@ -538,6 +626,16 @@ func (s *Service) writeTenantConfig(t *domain.Tenant, password string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
+	// Share the config lock with Clawbench (internal/cfgwrite): the instance
+	// writes enterprise fields from the config center while the platform
+	// writes local fields, and an unlocked read-modify-write would drop one
+	// side's changes. Take it before any root chown/write so a tenant-controlled
+	// symlinked config directory is rejected first.
+	unlock, lockErr := s.lockTenantConfig(t)
+	if lockErr != nil {
+		return lockErr
+	}
+	defer unlock()
 	if err := s.ownTenantDataDir(t); err != nil {
 		return err
 	}
@@ -571,12 +669,9 @@ func (s *Service) writeTenantConfig(t *domain.Tenant, password string) error {
 		}
 	}
 
-	// Unified config last, so it wins over anything already in the file.
-	applyTenantConfigEntries(cfg, s.TenantConfig())
-	// The platform's own market source is merged in after that so every
-	// tenant sees the hosted apps/skills/MCP, without removing sources the
-	// tenant added by hand.
-	s.applyMarketSources(cfg)
+	// Enterprise config (markets, models, SSO, ...) is no longer written here:
+	// it comes from the enterprise config center and is pulled by Clawbench
+	// itself. This function only owns the per-instance local fields above.
 
 	data, err := yamlMarshal(cfg)
 	if err != nil {
@@ -1054,7 +1149,7 @@ Group=%s
 WorkingDirectory=%s
 Environment=HOME=%s
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
-ExecStart=%s --port %d --data-dir %s
+ExecStart=%s --port %d --data-dir %s%s
 Restart=always
 RestartSec=3
 TimeoutStopSec=30
@@ -1067,7 +1162,7 @@ TasksMax=%d
 WantedBy=multi-user.target
 `,
 		t.Username, t.Username, t.Username, t.HomeDir, t.HomeDir,
-		s.binaryPath(t), t.Port, t.DataDir,
+		s.binaryPath(t), t.Port, t.DataDir, s.configCenterArg(),
 		t.CPUQuota, t.MemoryMax, t.TasksMax, noNewPrivileges)
 }
 

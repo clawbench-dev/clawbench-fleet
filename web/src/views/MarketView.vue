@@ -200,9 +200,9 @@ async function doDelete() {
 async function applySources() {
   applying.value = true
   try {
-    await api.post('/settings/apply-config')
+    await api.post('/settings/apply-config-center')
     applyConfirm.value = false
-    toast('已开始把市场来源写入所有租户配置，运行中的实例会重启', 'success')
+    toast('已开始重写节点启动参数并重启，节点启动后会重新拉取企业配置（含市场来源）', 'success')
   } catch (e) {
     toast(errorMessage(e, '下发失败'), 'error')
   } finally {
@@ -217,10 +217,10 @@ async function applySources() {
       <div class="card-header">
         <div>
           <div class="card-title">企业市场来源</div>
-          <div class="card-sub">租户实例通过本机地址读取这里的资源；新建租户会自动写入，已有租户点「写入所有租户」后生效</div>
+          <div class="card-sub">租户实例通过本机地址读取这里的资源；市场来源随企业配置中心下发，已有租户重启或手动同步后生效</div>
         </div>
         <button class="btn btn-primary btn-sm" type="button" @click="applyConfirm = true">
-          写入所有租户
+          重启所有租户
         </button>
       </div>
       <div v-if="info" class="stack">
@@ -383,9 +383,9 @@ async function applySources() {
 
     <ConfirmDialog
       :open="applyConfirm"
-      title="写入所有租户"
-      message="把所有租户的 config.yaml 合并写入企业市场来源（保留租户自己添加的其他来源）。运行中的实例会重启。"
-      confirm-text="写入并重启"
+      title="重启所有租户"
+      message="重写所有租户的 systemd 启动参数并重启运行中的实例，让节点重新拉取企业配置（含企业市场来源）。重启期间实例会短暂中断。"
+      confirm-text="重启"
       :busy="applying"
       busy-text="下发中…"
       @cancel="applyConfirm = false"

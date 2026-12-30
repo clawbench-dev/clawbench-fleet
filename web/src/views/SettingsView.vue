@@ -6,7 +6,6 @@ import LoadingState from '../components/LoadingState.vue'
 import { groups, type GroupKey } from './settings/groups'
 import AccessGroup from './settings/AccessGroup.vue'
 import BackupGroup from './settings/BackupGroup.vue'
-import ConfigGroup from './settings/ConfigGroup.vue'
 import ResourcesGroup from './settings/ResourcesGroup.vue'
 import UpgradeGroup from './settings/UpgradeGroup.vue'
 import {
@@ -47,7 +46,6 @@ const panels: Record<GroupKey, Component> = {
   backup: BackupGroup,
   upgrade: UpgradeGroup,
   access: AccessGroup,
-  config: ConfigGroup,
 }
 
 const panel = computed(() => panels[active.value])

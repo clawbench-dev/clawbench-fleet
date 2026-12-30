@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"clawbench-fleet/internal/config"
+	"clawbench-fleet/internal/configcenter"
 	"clawbench-fleet/internal/domain"
 	"clawbench-fleet/internal/fleet"
 	"clawbench-fleet/internal/store"
@@ -25,6 +26,7 @@ import (
 type Server struct {
 	svc     *fleet.Service
 	cfg     config.Config
+	cc      *configcenter.Service
 	mux     *http.ServeMux
 	limiter *loginLimiter
 	reports *slidingLimiter
@@ -38,6 +40,7 @@ func New(svc *fleet.Service, cfg config.Config) *Server {
 	s := &Server{
 		svc:     svc,
 		cfg:     cfg,
+		cc:      configcenter.New(svc.Store),
 		mux:     http.NewServeMux(),
 		limiter: newLoginLimiter(),
 		reports: newSlidingLimiter(10, time.Hour),
@@ -122,6 +125,29 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/tenants/{id}/apply-config", s.protected(s.handleApplyTenantConfig))
 	s.mux.HandleFunc("POST /api/tenants/{id}/account/preview", s.protected(s.handleTenantAccountPreview))
 	s.mux.HandleFunc("POST /api/tenants/{id}/account", s.protected(s.handleTenantAccountSwitch))
+	s.mux.HandleFunc("POST /api/settings/apply-config-center", s.protected(s.handleApplyConfigCenter))
+
+	// Enterprise config center: public pull endpoints (no admin session, same
+	// trust model as the market endpoints) and admin management endpoints.
+	s.mux.HandleFunc("GET /api/config-center/bootstrap", s.handleConfigCenterBootstrap)
+	s.mux.HandleFunc("GET /api/config-center/users/{identity}/config", s.handleConfigCenterUserConfig)
+	s.mux.HandleFunc("GET /api/config-center/users/{identity}/profile", s.handleConfigCenterGetProfile)
+	s.mux.HandleFunc("POST /api/config-center/users/{identity}/profile", s.handleConfigCenterReportProfile)
+	s.mux.HandleFunc("POST /api/config-center/instances/register", s.handleConfigCenterRegister)
+	s.mux.HandleFunc("POST /api/config-center/instances/heartbeat", s.handleConfigCenterHeartbeat)
+	s.mux.HandleFunc("GET /api/config-center/admin/profiles", s.protected(s.handleConfigCenterProfiles))
+	s.mux.HandleFunc("GET /api/config-center/admin/instances", s.protected(s.handleConfigCenterInstances))
+	s.mux.HandleFunc("DELETE /api/config-center/admin/instances/{instance_id}", s.protected(s.handleConfigCenterDeleteInstance))
+	s.mux.HandleFunc("GET /api/config-center/admin/meta", s.protected(s.handleConfigCenterMeta))
+	s.mux.HandleFunc("GET /api/config-center/admin/draft", s.protected(s.handleConfigCenterDraft))
+	s.mux.HandleFunc("PUT /api/config-center/admin/draft", s.protected(s.handleConfigCenterSaveDraft))
+	s.mux.HandleFunc("POST /api/config-center/admin/publish", s.protected(s.handleConfigCenterPublish))
+	s.mux.HandleFunc("GET /api/config-center/admin/versions", s.protected(s.handleConfigCenterVersions))
+	s.mux.HandleFunc("POST /api/config-center/admin/versions/{version}/rollback", s.protected(s.handleConfigCenterRollback))
+	s.mux.HandleFunc("GET /api/config-center/admin/users", s.protected(s.handleConfigCenterUsers))
+	s.mux.HandleFunc("GET /api/config-center/admin/users/{identity}", s.protected(s.handleConfigCenterGetUser))
+	s.mux.HandleFunc("PUT /api/config-center/admin/users/{identity}", s.protected(s.handleConfigCenterPutUser))
+	s.mux.HandleFunc("DELETE /api/config-center/admin/users/{identity}", s.protected(s.handleConfigCenterDeleteUser))
 
 	// Resource center (admin): hosted apps, skills and MCP definitions.
 	s.mux.HandleFunc("GET /api/market/items", s.protected(s.handleMarketList))
@@ -407,6 +433,12 @@ func writeServiceErr(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusNotFound, "not_found", err.Error())
 	case errors.Is(err, fleet.ErrAccountNeedsConfirm):
 		writeErr(w, http.StatusConflict, "account_exists", err.Error())
+	case errors.Is(err, configcenter.ErrInstanceExists):
+		writeErr(w, http.StatusConflict, "instance_exists", err.Error())
+	case errors.Is(err, configcenter.ErrInstanceNotFound):
+		writeErr(w, http.StatusNotFound, "instance_not_found", err.Error())
+	case errors.Is(err, configcenter.ErrInstanceUnauthorized):
+		writeErr(w, http.StatusUnauthorized, "instance_unauthorized", err.Error())
 	default:
 		writeErr(w, http.StatusBadRequest, "operation_failed", err.Error())
 	}

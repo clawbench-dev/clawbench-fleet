@@ -1,25 +1,13 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
-import {
-  ArrowUpCircle,
-  KeyRound,
-  LayoutDashboard,
-  LoaderCircle,
-  LogOut,
-  Menu,
-  Package,
-  ScrollText,
-  Server,
-  Settings,
-  Trash2,
-  Upload,
-  Users,
-} from 'lucide-vue-next'
+import { KeyRound, LoaderCircle, LogOut, Menu, Server } from 'lucide-vue-next'
 import { api, errorMessage } from '../api'
 import Modal from './Modal.vue'
-import { auth, logout } from '../stores/auth'
+import { auth, clearSession, logout } from '../stores/auth'
 import { toast } from '../stores/toast'
+import { moduleOf, modules, navItemActive, type NavItem } from '../navigation'
+import { centerSettingsDirty, draftDirty, noteDirty, userDirty } from '../views/settings/configCenterState'
 
 const route = useRoute()
 const router = useRouter()
@@ -50,7 +38,7 @@ async function changePassword() {
     })
     toast('密码已修改，请重新登录', 'success')
     pwdOpen.value = false
-    auth.admin = null
+    clearSession()
     router.push('/login')
   } catch (e) {
     toast(errorMessage(e, '修改失败'), 'error')
@@ -59,16 +47,15 @@ async function changePassword() {
   }
 }
 
-const nav = [
-  { to: '/', label: '总览', icon: LayoutDashboard },
-  { to: '/tenants', label: '租户', icon: Users },
-  { to: '/import', label: '批量导入', icon: Upload },
-  { to: '/market', label: '资源中心', icon: Package },
-  { to: '/upgrades', label: '升级中心', icon: ArrowUpCircle },
-  { to: '/trash', label: '回收站', icon: Trash2 },
-  { to: '/audit', label: '审计日志', icon: ScrollText },
-  { to: '/settings', label: '设置', icon: Settings },
-]
+const activeModule = computed(() => moduleOf(route.path))
+
+function itemDirty(item: NavItem): boolean {
+  if (activeModule.value.key !== 'config-center') return false
+  if (item.to === '/config-center/publish') return draftDirty.value || noteDirty.value
+  if (item.to === '/config-center/users') return userDirty.value
+  if (item.to === '/config-center/settings') return centerSettingsDirty.value
+  return false
+}
 
 const title = computed(() => (route.meta.title as string) || '')
 const sub = computed(() => (route.meta.sub as string) || '')
@@ -85,8 +72,8 @@ async function doLogout() {
 </script>
 
 <template>
-  <div class="shell">
-    <aside class="sidebar" :class="{ open }">
+  <div class="app-shell">
+    <header class="modulebar">
       <div class="brand">
         <div class="brand-mark"><Server :size="19" /></div>
         <div>
@@ -94,17 +81,39 @@ async function doLogout() {
           <div class="brand-sub">Instance Console</div>
         </div>
       </div>
+      <nav class="module-nav">
+        <router-link
+          v-for="m in modules"
+          :key="m.key"
+          :to="m.to"
+          class="module-link"
+          :class="{ active: activeModule.key === m.key }"
+        >
+          <component :is="m.icon" :size="17" />
+          <span>{{ m.label }}</span>
+        </router-link>
+      </nav>
+      <div class="modulebar-spacer" />
+      <div class="modulebar-note small muted-2">
+        <Server :size="14" />
+        <span>管理控制台</span>
+      </div>
+    </header>
 
+    <div class="shell">
+    <aside class="sidebar" :class="{ open }">
+      <div class="sidebar-module">{{ activeModule.label }}</div>
       <nav class="nav">
         <router-link
-          v-for="item in nav"
+          v-for="item in activeModule.items"
           :key="item.to"
           :to="item.to"
           class="nav-link"
-          :class="{ active: item.to === '/' ? route.path === '/' : route.path.startsWith(item.to) }"
+          :class="{ active: navItemActive(item, route.path) }"
         >
           <component :is="item.icon" />
-          <span>{{ item.label }}</span>
+          <span class="nav-label">{{ item.label }}</span>
+          <span v-if="itemDirty(item)" class="nav-dot" title="这一页有未保存的改动" />
         </router-link>
       </nav>
 
@@ -154,15 +163,12 @@ async function doLogout() {
           <div v-if="sub" class="topbar-sub">{{ sub }}</div>
         </div>
         <div class="topbar-spacer" />
-        <div class="row small muted-2">
-          <Server :size="14" />
-          <span>管理控制台</span>
-        </div>
       </header>
 
       <main class="content">
         <slot />
       </main>
+    </div>
     </div>
   </div>
 </template>

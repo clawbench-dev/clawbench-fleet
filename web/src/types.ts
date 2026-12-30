@@ -192,6 +192,9 @@ export interface Settings {
   ssh_enabled: boolean
   tls_enabled: boolean
   tls_cert_dir: string
+  host_config_center: boolean
+  config_center_public_url: string
+  tenant_config_center_url: string
 }
 
 export interface ConfigEntry {

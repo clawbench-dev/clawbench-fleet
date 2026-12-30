@@ -1,0 +1,1435 @@
+{
+  "type": "object",
+  "properties": {
+    "app_idle_stop_minutes": {
+      "type": "integer"
+    },
+    "appearance": {
+      "type": "object",
+      "properties": {
+        "bing": {
+          "type": "object",
+          "properties": {
+            "copyright": {
+              "type": "string"
+            },
+            "file": {
+              "type": "string"
+            },
+            "last_attempt_at": {
+              "type": "integer"
+            },
+            "last_error": {
+              "type": "string"
+            },
+            "last_success_date": {
+              "type": "string"
+            },
+            "title": {
+              "type": "string"
+            }
+          }
+        },
+        "local": {
+          "type": "object",
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "file": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "size": {
+                    "type": "integer"
+                  },
+                  "uploaded_at": {
+                    "type": "integer"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "auth": {
+      "type": "object",
+      "properties": {
+        "enterprise": {
+          "type": "object",
+          "properties": {
+            "default": {
+              "type": "boolean"
+            },
+            "enabled": {
+              "type": "boolean"
+            },
+            "identity": {
+              "type": "object",
+              "properties": {
+                "department": {
+                  "type": "string"
+                },
+                "display_name": {
+                  "type": "string"
+                },
+                "email": {
+                  "type": "string"
+                },
+                "employee_id": {
+                  "type": "string"
+                },
+                "source": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "username": {
+                  "type": "string"
+                },
+                "verified_at": {
+                  "type": "string"
+                }
+              }
+            },
+            "kind": {
+              "type": "string"
+            },
+            "ldap": {
+              "type": "object",
+              "properties": {
+                "attr_department": {
+                  "type": "string"
+                },
+                "attr_display_name": {
+                  "type": "string"
+                },
+                "attr_email": {
+                  "type": "string"
+                },
+                "attr_employee_id": {
+                  "type": "string"
+                },
+                "attr_title": {
+                  "type": "string"
+                },
+                "base_dn": {
+                  "type": "string"
+                },
+                "bind_dn": {
+                  "type": "string"
+                },
+                "bind_password": {
+                  "type": "string"
+                },
+                "insecure_skip_verify": {
+                  "type": "boolean"
+                },
+                "start_tls": {
+                  "type": "boolean"
+                },
+                "url": {
+                  "type": "string"
+                },
+                "user_filter": {
+                  "type": "string"
+                }
+              }
+            },
+            "offline_grace_days": {
+              "type": "integer"
+            },
+            "oidc": {
+              "type": "object",
+              "properties": {
+                "claim_department": {
+                  "type": "string"
+                },
+                "claim_display_name": {
+                  "type": "string"
+                },
+                "claim_email": {
+                  "type": "string"
+                },
+                "claim_employee_id": {
+                  "type": "string"
+                },
+                "claim_title": {
+                  "type": "string"
+                },
+                "client_id": {
+                  "type": "string"
+                },
+                "client_secret": {
+                  "type": "string"
+                },
+                "issuer": {
+                  "type": "string"
+                },
+                "redirect_url": {
+                  "type": "string"
+                },
+                "scopes": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "browser": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "chat": {
+      "type": "object",
+      "properties": {
+        "auto_continue_enabled": {
+          "type": "boolean"
+        },
+        "auto_continue_max_retries": {
+          "type": "integer"
+        },
+        "auto_rename_enabled": {
+          "type": "boolean"
+        },
+        "compaction": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "keep_recent_tokens": {
+              "type": "integer"
+            },
+            "reserve_tokens": {
+              "type": "integer"
+            }
+          }
+        },
+        "fork_context_budget": {
+          "type": "integer"
+        },
+        "group_max_speeches": {
+          "type": "integer"
+        },
+        "initial_messages": {
+          "type": "integer"
+        },
+        "page_size": {
+          "type": "integer"
+        },
+        "recent_project_cards_max_count": {
+          "type": "integer"
+        },
+        "recent_project_cards_window_hours": {
+          "type": "integer"
+        },
+        "recommend_context_messages": {
+          "type": "integer"
+        },
+        "recommend_enabled": {
+          "type": "boolean"
+        },
+        "restart_resume_window_minutes": {
+          "type": "integer"
+        },
+        "session_sort_recent": {
+          "type": "boolean"
+        },
+        "system_prompt_interval": {
+          "type": "integer"
+        }
+      }
+    },
+    "config_center": {
+      "type": "object",
+      "properties": {
+        "last_error": {
+          "type": "string"
+        },
+        "last_sync_at": {
+          "type": "string"
+        },
+        "last_version": {
+          "type": "integer"
+        },
+        "url": {
+          "type": "string"
+        }
+      }
+    },
+    "config_version": {
+      "type": "integer"
+    },
+    "default_agent": {
+      "type": "string"
+    },
+    "dingtalk": {
+      "type": "object",
+      "properties": {
+        "agent_id": {
+          "type": "integer"
+        },
+        "app_key": {
+          "type": "string"
+        },
+        "app_secret": {
+          "type": "string"
+        },
+        "users": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "drawio": {
+      "type": "object",
+      "properties": {
+        "download_url": {
+          "type": "string"
+        }
+      }
+    },
+    "feishu": {
+      "type": "object",
+      "properties": {
+        "app_id": {
+          "type": "string"
+        },
+        "app_secret": {
+          "type": "string"
+        },
+        "users": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "file_search": {
+      "type": "object",
+      "properties": {
+        "display_limit": {
+          "type": "integer"
+        }
+      }
+    },
+    "fonts": {
+      "type": "object",
+      "properties": {
+        "dir": {
+          "type": "string"
+        }
+      }
+    },
+    "forge": {
+      "type": "object",
+      "properties": {
+        "allow_self_authored_events": {
+          "type": "boolean"
+        },
+        "credentials": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "insecure_tls": {
+          "type": "boolean"
+        },
+        "notify": {
+          "type": "object",
+          "properties": {
+            "closed": {
+              "type": "boolean"
+            },
+            "commented": {
+              "type": "boolean"
+            },
+            "merged": {
+              "type": "boolean"
+            },
+            "opened": {
+              "type": "boolean"
+            },
+            "pipeline": {
+              "type": "boolean"
+            },
+            "reopened": {
+              "type": "boolean"
+            }
+          }
+        },
+        "pause_event_tasks": {
+          "type": "boolean"
+        },
+        "platforms": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "schemes": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "git_history": {
+      "type": "object",
+      "properties": {
+        "page_size": {
+          "type": "integer"
+        }
+      }
+    },
+    "helper_model": {
+      "type": "object",
+      "properties": {
+        "model": {
+          "type": "string"
+        },
+        "provider_id": {
+          "type": "integer"
+        },
+        "tasks": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "object",
+            "properties": {
+              "model": {
+                "type": "string"
+              },
+              "provider_id": {
+                "type": "integer"
+              }
+            }
+          }
+        }
+      }
+    },
+    "host": {
+      "type": "string"
+    },
+    "kb": {
+      "type": "object",
+      "properties": {
+        "embed_batch_size": {
+          "type": "integer"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "max_file_mb": {
+          "type": "integer"
+        },
+        "max_text_mb": {
+          "type": "integer"
+        },
+        "poll_interval": {
+          "type": "string"
+        }
+      }
+    },
+    "language": {
+      "type": "string"
+    },
+    "live": {
+      "type": "object",
+      "properties": {
+        "public_host": {
+          "type": "string"
+        },
+        "tcp_host": {
+          "type": "string"
+        },
+        "tcp_port": {
+          "type": "integer"
+        }
+      }
+    },
+    "log_level": {
+      "type": "string"
+    },
+    "log_max_days": {
+      "type": "integer"
+    },
+    "mail": {
+      "type": "object",
+      "properties": {
+        "body_prefetch": {
+          "type": "integer"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "notify": {
+          "type": "boolean"
+        },
+        "sync_interval_minutes": {
+          "type": "integer"
+        },
+        "sync_window": {
+          "type": "integer"
+        }
+      }
+    },
+    "markets": {
+      "type": "object",
+      "properties": {
+        "apps": {
+          "type": "object",
+          "properties": {
+            "disabled": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "sources": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "token": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "type": "string"
+                  },
+                  "url": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "mcp": {
+          "type": "object",
+          "properties": {
+            "disabled": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "sources": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "token": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "type": "string"
+                  },
+                  "url": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        },
+        "skills": {
+          "type": "object",
+          "properties": {
+            "disabled": {
+              "type": "array",
+              "items": {
+                "type": "string"
+              }
+            },
+            "sources": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "id": {
+                    "type": "string"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "token": {
+                    "type": "string"
+                  },
+                  "type": {
+                    "type": "string"
+                  },
+                  "url": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "mcp": {
+      "type": "object",
+      "properties": {
+        "servers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "args": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "command": {
+                "type": "string"
+              },
+              "env": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              "headers": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "string"
+                }
+              },
+              "name": {
+                "type": "string"
+              },
+              "transport": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "meeting": {
+      "type": "object",
+      "properties": {
+        "agent_minutes": {
+          "type": "boolean"
+        },
+        "agent_minutes_max_rounds": {
+          "type": "integer"
+        },
+        "attendee_name": {
+          "type": "string"
+        },
+        "auto_minutes": {
+          "type": "boolean"
+        },
+        "file_excerpts": {
+          "type": "boolean"
+        },
+        "language": {
+          "type": "string"
+        },
+        "minutes_max_tokens": {
+          "type": "integer"
+        },
+        "proofread": {
+          "type": "boolean"
+        }
+      }
+    },
+    "password": {
+      "type": "string"
+    },
+    "pdftrans": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "port": {
+      "type": "integer"
+    },
+    "port_forward": {
+      "type": "object",
+      "properties": {
+        "allowed_ports": {
+          "type": "string"
+        },
+        "host_key": {
+          "type": "string"
+        },
+        "port": {
+          "type": "integer"
+        },
+        "transport": {
+          "type": "string"
+        }
+      }
+    },
+    "push_mode": {
+      "type": "string"
+    },
+    "rag": {
+      "type": "object",
+      "properties": {
+        "api_key": {
+          "type": "string"
+        },
+        "base_url": {
+          "type": "string"
+        },
+        "batch_size": {
+          "type": "integer"
+        },
+        "chunk_overlap": {
+          "type": "integer"
+        },
+        "chunk_size": {
+          "type": "integer"
+        },
+        "model": {
+          "type": "string"
+        },
+        "poll_interval": {
+          "type": "string"
+        },
+        "search_limit": {
+          "type": "integer"
+        },
+        "search_pool_size": {
+          "type": "integer"
+        },
+        "vector_enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "recent_projects": {
+      "type": "object",
+      "properties": {
+        "max_count": {
+          "type": "integer"
+        }
+      }
+    },
+    "self_improve": {
+      "type": "object",
+      "properties": {
+        "allow_create_skill": {
+          "type": "boolean"
+        },
+        "allow_cross_project": {
+          "type": "boolean"
+        },
+        "allow_promote_global": {
+          "type": "boolean"
+        },
+        "at": {
+          "type": "string"
+        },
+        "catch_up": {
+          "type": "boolean"
+        },
+        "delete_retention_days": {
+          "type": "integer"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "inject_managed_only": {
+          "type": "boolean"
+        },
+        "inject_pinned": {
+          "type": "boolean"
+        },
+        "interval": {
+          "type": "string"
+        },
+        "log_reads": {
+          "type": "boolean"
+        },
+        "max_duration": {
+          "type": "string"
+        },
+        "max_input_tokens": {
+          "type": "integer"
+        },
+        "max_sessions_per_run": {
+          "type": "integer"
+        },
+        "max_skill_writes": {
+          "type": "integer"
+        },
+        "memory_inject_enabled": {
+          "type": "boolean"
+        },
+        "memory_max_entries": {
+          "type": "integer"
+        },
+        "project_context": {
+          "type": "boolean"
+        },
+        "promote_min_projects": {
+          "type": "integer"
+        },
+        "rejected_keep": {
+          "type": "integer"
+        }
+      }
+    },
+    "session": {
+      "type": "object",
+      "properties": {
+        "delete_acp_on_destroy": {
+          "type": "boolean"
+        },
+        "deleted_retention_days": {
+          "type": "integer"
+        },
+        "deleted_retention_enabled": {
+          "type": "boolean"
+        },
+        "max_count": {
+          "type": "integer"
+        }
+      }
+    },
+    "share": {
+      "type": "object",
+      "properties": {
+        "allow_download": {
+          "type": "boolean"
+        },
+        "allow_files": {
+          "type": "boolean"
+        },
+        "allow_meetings": {
+          "type": "boolean"
+        },
+        "allow_sessions": {
+          "type": "boolean"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "link_ttl_days": {
+          "type": "integer"
+        },
+        "show_project_name": {
+          "type": "boolean"
+        }
+      }
+    },
+    "shell_env": {
+      "type": "object",
+      "properties": {
+        "inherit": {
+          "type": "boolean"
+        }
+      }
+    },
+    "skills": {
+      "type": "object",
+      "properties": {
+        "dirs": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "last_error": {
+          "type": "string"
+        },
+        "last_sync_at": {
+          "type": "integer"
+        },
+        "project_dirs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "path": {
+                "type": "string"
+              },
+              "project_id": {
+                "type": "integer"
+              }
+            }
+          }
+        },
+        "refresh_hours": {
+          "type": "integer"
+        },
+        "repos": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "properties": {
+              "last_error": {
+                "type": "string"
+              },
+              "project_id": {
+                "type": "integer"
+              },
+              "slug": {
+                "type": "string"
+              },
+              "token": {
+                "type": "string"
+              },
+              "url": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      }
+    },
+    "stt": {
+      "type": "object",
+      "properties": {
+        "alibaba": {
+          "type": "object",
+          "properties": {
+            "api_key": {
+              "type": "string"
+            },
+            "base_url": {
+              "type": "string"
+            },
+            "enable_ddc": {
+              "type": "boolean"
+            },
+            "enable_itn": {
+              "type": "boolean"
+            },
+            "enable_punc": {
+              "type": "boolean"
+            },
+            "end_window_size": {
+              "type": "integer"
+            },
+            "file_model": {
+              "type": "string"
+            },
+            "hotword_table_id": {
+              "type": "string"
+            },
+            "language": {
+              "type": "string"
+            },
+            "model": {
+              "type": "string"
+            },
+            "streaming": {
+              "type": "boolean"
+            }
+          }
+        },
+        "barge_in": {
+          "type": "string"
+        },
+        "barge_in_words": {
+          "type": "string"
+        },
+        "context_mode": {
+          "type": "string"
+        },
+        "context_text": {
+          "type": "string"
+        },
+        "doubao": {
+          "type": "object",
+          "properties": {
+            "api_key": {
+              "type": "string"
+            },
+            "enable_ddc": {
+              "type": "boolean"
+            },
+            "enable_itn": {
+              "type": "boolean"
+            },
+            "enable_punc": {
+              "type": "boolean"
+            },
+            "end_window_size": {
+              "type": "integer"
+            },
+            "output_zh_variant": {
+              "type": "string"
+            },
+            "resource_id": {
+              "type": "string"
+            },
+            "streaming": {
+              "type": "boolean"
+            }
+          }
+        },
+        "hotword_mode": {
+          "type": "string"
+        },
+        "hotwords": {
+          "type": "string"
+        },
+        "idle_exit_seconds": {
+          "type": "integer"
+        },
+        "mic_auto_gain": {
+          "type": "boolean"
+        },
+        "mic_band_filter": {
+          "type": "boolean"
+        },
+        "mic_echo_cancel": {
+          "type": "boolean"
+        },
+        "mic_noise_suppress": {
+          "type": "boolean"
+        },
+        "provider": {
+          "type": "string"
+        },
+        "shortcut_key": {
+          "type": "string"
+        },
+        "silence_send_seconds": {
+          "type": "integer"
+        },
+        "tencent": {
+          "type": "object",
+          "properties": {
+            "app_id": {
+              "type": "string"
+            },
+            "enable_ddc": {
+              "type": "boolean"
+            },
+            "enable_itn": {
+              "type": "boolean"
+            },
+            "end_window_size": {
+              "type": "integer"
+            },
+            "hotword_table_id": {
+              "type": "string"
+            },
+            "model": {
+              "type": "string"
+            },
+            "secret_id": {
+              "type": "string"
+            },
+            "secret_key": {
+              "type": "string"
+            },
+            "streaming": {
+              "type": "boolean"
+            }
+          }
+        },
+        "trigger_words": {
+          "type": "string"
+        },
+        "vllm": {
+          "type": "object",
+          "properties": {
+            "api_key": {
+              "type": "string"
+            },
+            "base_url": {
+              "type": "string"
+            },
+            "chunk_ms": {
+              "type": "integer"
+            },
+            "final_recheck": {
+              "type": "boolean"
+            },
+            "language": {
+              "type": "string"
+            },
+            "model": {
+              "type": "string"
+            }
+          }
+        },
+        "voice_gate": {
+          "type": "boolean"
+        },
+        "voice_gate_sensitivity": {
+          "type": "string"
+        }
+      }
+    },
+    "summarize": {
+      "type": "object",
+      "properties": {
+        "auto_junk_ratio": {
+          "type": "number"
+        },
+        "tts_backend": {
+          "type": "string"
+        }
+      }
+    },
+    "tasks": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "notify_on_failure": {
+          "type": "boolean"
+        },
+        "notify_on_success": {
+          "type": "boolean"
+        },
+        "retention_days": {
+          "type": "integer"
+        },
+        "retention_enabled": {
+          "type": "boolean"
+        },
+        "timezone": {
+          "type": "string"
+        }
+      }
+    },
+    "terminal": {
+      "type": "object",
+      "properties": {
+        "buffer_lines": {
+          "type": "integer"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "idle_timeout": {
+          "type": "string"
+        },
+        "max_buffer_mb": {
+          "type": "integer"
+        },
+        "max_line_bytes": {
+          "type": "integer"
+        },
+        "max_sessions": {
+          "type": "integer"
+        }
+      }
+    },
+    "tls": {
+      "type": "object",
+      "properties": {
+        "cert_dir": {
+          "type": "string"
+        }
+      }
+    },
+    "todo": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "tts": {
+      "type": "object",
+      "properties": {
+        "alibaba": {
+          "type": "object",
+          "properties": {
+            "api_key": {
+              "type": "string"
+            },
+            "base_url": {
+              "type": "string"
+            },
+            "model": {
+              "type": "string"
+            },
+            "voice": {
+              "type": "string"
+            }
+          }
+        },
+        "engine": {
+          "type": "string"
+        },
+        "inline_code_max_len": {
+          "type": "integer"
+        },
+        "max_cache_files": {
+          "type": "integer"
+        },
+        "max_summarize_runes": {
+          "type": "integer"
+        },
+        "minimax": {
+          "type": "object",
+          "properties": {
+            "api_key": {
+              "type": "string"
+            },
+            "base_url": {
+              "type": "string"
+            },
+            "group_id": {
+              "type": "string"
+            },
+            "model": {
+              "type": "string"
+            },
+            "voice": {
+              "type": "string"
+            }
+          }
+        },
+        "openai": {
+          "type": "object",
+          "properties": {
+            "api_key": {
+              "type": "string"
+            },
+            "base_url": {
+              "type": "string"
+            },
+            "model": {
+              "type": "string"
+            },
+            "stream_mode": {
+              "type": "string"
+            },
+            "voice": {
+              "type": "string"
+            }
+          }
+        },
+        "speed": {
+          "type": "number"
+        },
+        "tencent": {
+          "type": "object",
+          "properties": {
+            "secret_id": {
+              "type": "string"
+            },
+            "secret_key": {
+              "type": "string"
+            },
+            "voice_type": {
+              "type": "integer"
+            }
+          }
+        },
+        "voice": {
+          "type": "string"
+        },
+        "volcano": {
+          "type": "object",
+          "properties": {
+            "api_key": {
+              "type": "string"
+            },
+            "resource_id": {
+              "type": "string"
+            },
+            "voice": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "upload": {
+      "type": "object",
+      "properties": {
+        "max_files": {
+          "type": "integer"
+        },
+        "max_size_mb": {
+          "type": "integer"
+        },
+        "retention_days": {
+          "type": "integer"
+        },
+        "retention_enabled": {
+          "type": "boolean"
+        }
+      }
+    },
+    "usage_meter": {
+      "type": "object",
+      "properties": {
+        "agent_ids": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "anchor_date": {
+          "type": "string"
+        },
+        "cycle_mode": {
+          "type": "string"
+        },
+        "enabled": {
+          "type": "boolean"
+        },
+        "metric": {
+          "type": "string"
+        },
+        "notified_cycle_start": {
+          "type": "string"
+        },
+        "notified_stage": {
+          "type": "string"
+        },
+        "period_days": {
+          "type": "integer"
+        },
+        "quota": {
+          "type": "number"
+        }
+      }
+    },
+    "user": {
+      "type": "object",
+      "properties": {
+        "nickname": {
+          "type": "string"
+        },
+        "profile": {
+          "type": "string"
+        }
+      }
+    },
+    "webdav": {
+      "type": "object",
+      "properties": {
+        "enabled": {
+          "type": "boolean"
+        },
+        "hide": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "password": {
+          "type": "string"
+        },
+        "password_auto": {
+          "type": "boolean"
+        },
+        "read_only": {
+          "type": "boolean"
+        },
+        "root": {
+          "type": "string"
+        }
+      }
+    },
+    "webhook": {
+      "type": "object",
+      "properties": {
+        "body": {
+          "type": "string"
+        },
+        "format": {
+          "type": "string"
+        },
+        "headers": {
+          "type": "string"
+        },
+        "method": {
+          "type": "string"
+        },
+        "retry_count": {
+          "type": "integer"
+        },
+        "timeout_seconds": {
+          "type": "integer"
+        },
+        "url": {
+          "type": "string"
+        }
+      }
+    },
+    "wechat": {
+      "type": "object",
+      "properties": {
+        "base_url": {
+          "type": "string"
+        },
+        "bot_id": {
+          "type": "string"
+        },
+        "bot_token": {
+          "type": "string"
+        },
+        "user_id": {
+          "type": "string"
+        }
+      }
+    },
+    "welcome_dismissed": {
+      "type": "boolean"
+    },
+    "workflow": {
+      "type": "object",
+      "properties": {
+        "concurrency": {
+          "type": "integer"
+        },
+        "cron_wait_timeout_min": {
+          "type": "integer"
+        },
+        "run_timeout_min": {
+          "type": "integer"
+        }
+      }
+    }
+  }
+}

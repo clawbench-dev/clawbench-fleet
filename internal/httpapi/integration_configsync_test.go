@@ -4,6 +4,7 @@ package httpapi_test
 
 import (
 	"net/http"
+	"strings"
 	"testing"
 
 	"clawbench-fleet/internal/domain"
@@ -22,65 +23,28 @@ func (p *platform) tenantStatus(id int64) string {
 	return got.Tenant.Status
 }
 
-// TestTenantConfigRoundTrip saves the unified config and reads it back. The
-// push itself is a separate step, so saving must not touch any instance.
-func TestTenantConfigRoundTrip(t *testing.T) {
+// TestTenantConfigEndpointRetired: the old unified-config write API is gone;
+// enterprise config now lives in the config center. It must answer 410 with a
+// clear migration hint instead of silently storing entries nobody applies.
+func TestTenantConfigEndpointRetired(t *testing.T) {
 	p := start(t)
 	p.login()
 
-	entries := []domain.ConfigEntry{
-		{Key: "chat.page_size", Value: "25"},
-		{Key: "chat.retention_days", Value: "30"},
+	status, body := p.do(http.MethodPut, "/api/settings/tenant-config", map[string]any{
+		"entries": []domain.ConfigEntry{{Key: "chat.page_size", Value: "25"}},
+	})
+	if status != http.StatusGone {
+		t.Fatalf("PUT tenant-config = %d, want 410: %s", status, body)
 	}
-	var saved struct {
-		TenantConfig []domain.ConfigEntry `json:"tenant_config"`
+	if !strings.Contains(string(body), "企业配置中心") {
+		t.Fatalf("retired endpoint message = %s", body)
 	}
-	p.expect(http.MethodPut, "/api/settings/tenant-config", map[string]any{
-		"entries": entries,
-	}, http.StatusOK, &saved)
-	if len(saved.TenantConfig) != len(entries) {
-		t.Fatalf("saved tenant config = %+v, want %d entries", saved.TenantConfig, len(entries))
-	}
-
 	var reread struct {
-		Settings     domain.Settings      `json:"settings"`
 		TenantConfig []domain.ConfigEntry `json:"tenant_config"`
 	}
 	p.expect(http.MethodGet, "/api/settings", nil, http.StatusOK, &reread)
-	if len(reread.TenantConfig) != len(entries) {
-		t.Fatalf("reread tenant config = %+v, want %d entries", reread.TenantConfig, len(entries))
-	}
-	for i, want := range entries {
-		if reread.TenantConfig[i] != want {
-			t.Fatalf("reread entry %d = %+v, want %+v", i, reread.TenantConfig[i], want)
-		}
-	}
-}
-
-// TestTenantConfigRejectsBadInput covers the validation branches the settings
-// page relies on: an empty key, a platform-owned key, a duplicate and a value
-// carrying a newline (which would corrupt the generated YAML).
-func TestTenantConfigRejectsBadInput(t *testing.T) {
-	p := start(t)
-	p.login()
-
-	cases := []struct {
-		name    string
-		entries []domain.ConfigEntry
-	}{
-		{"empty key", []domain.ConfigEntry{{Key: "", Value: "x"}}},
-		{"reserved key", []domain.ConfigEntry{{Key: "port", Value: "21000"}}},
-		{"duplicate key", []domain.ConfigEntry{{Key: "chat.page_size", Value: "10"}, {Key: "chat.page_size", Value: "20"}}},
-		{"newline in value", []domain.ConfigEntry{{Key: "chat.page_size", Value: "10\n11"}}},
-		{"uppercase key", []domain.ConfigEntry{{Key: "Chat.PageSize", Value: "10"}}},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			status, body := p.do(http.MethodPut, "/api/settings/tenant-config", map[string]any{"entries": tc.entries})
-			if status != http.StatusBadRequest {
-				t.Fatalf("%s = %d, want 400: %s", tc.name, status, body)
-			}
-		})
+	if len(reread.TenantConfig) != 0 {
+		t.Fatalf("retired endpoint stored entries: %+v", reread.TenantConfig)
 	}
 }
 
@@ -101,10 +65,6 @@ func TestApplyConfigRequiresInstance(t *testing.T) {
 func TestApplyConfigToTenant(t *testing.T) {
 	p := start(t)
 	p.login()
-
-	p.expect(http.MethodPut, "/api/settings/tenant-config", map[string]any{
-		"entries": []domain.ConfigEntry{{Key: "chat.page_size", Value: "40"}},
-	}, http.StatusOK, nil)
 
 	id := p.createTenant("cfgapply")
 	p.waitStatus(id, domain.StatusRunning)
