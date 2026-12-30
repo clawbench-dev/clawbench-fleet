@@ -9,7 +9,7 @@ import (
 	"clawbench-fleet/internal/domain"
 )
 
-const tenantCols = `id, username, display_name, uid, gid, port, status, version,
+const tenantCols = `id, username, display_name, uid, gid, port, status, version, version_target,
 	cpu_quota, memory_max, tasks_max, home_dir, data_dir, unit_name, notes, ssh_enabled, sudo_enabled,
 	disk_bytes, disk_quota_gb, disk_checked_at, last_health_at, last_health_ok, last_active_at, last_error,
 	created_at, updated_at, deleted_at, trash_path`
@@ -17,7 +17,7 @@ const tenantCols = `id, username, display_name, uid, gid, port, status, version,
 func scanTenant(row interface{ Scan(...any) error }) (*domain.Tenant, error) {
 	var t domain.Tenant
 	err := row.Scan(
-		&t.ID, &t.Username, &t.DisplayName, &t.UID, &t.GID, &t.Port, &t.Status, &t.Version,
+		&t.ID, &t.Username, &t.DisplayName, &t.UID, &t.GID, &t.Port, &t.Status, &t.Version, &t.VersionTarget,
 		&t.CPUQuota, &t.MemoryMax, &t.TasksMax, &t.HomeDir, &t.DataDir, &t.UnitName, &t.Notes,
 		&t.SSHEnabled, &t.SudoEnabled, &t.DiskBytes, &t.DiskQuotaGB, &t.DiskChecked, &t.LastHealthAt, &t.LastHealthOK,
 		&t.LastActiveAt, &t.LastError, &t.CreatedAt, &t.UpdatedAt, &t.DeletedAt, &t.TrashPath,
@@ -34,11 +34,11 @@ func (s *Store) CreateTenant(t *domain.Tenant) error {
 	}
 	t.UpdatedAt = now()
 	res, err := s.db.Exec(`INSERT INTO tenants
-		(username, display_name, uid, gid, port, status, version, cpu_quota, memory_max, tasks_max,
+		(username, display_name, uid, gid, port, status, version, version_target, cpu_quota, memory_max, tasks_max,
 		 home_dir, data_dir, unit_name, notes, ssh_enabled, sudo_enabled, disk_bytes, disk_quota_gb, disk_checked_at,
 		 last_health_at, last_health_ok, last_active_at, last_error, created_at, updated_at, deleted_at, trash_path)
-		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-		t.Username, t.DisplayName, t.UID, t.GID, t.Port, t.Status, t.Version, t.CPUQuota,
+		VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+		t.Username, t.DisplayName, t.UID, t.GID, t.Port, t.Status, t.Version, t.VersionTarget, t.CPUQuota,
 		t.MemoryMax, t.TasksMax, t.HomeDir, t.DataDir, t.UnitName, t.Notes, t.SSHEnabled, t.SudoEnabled,
 		t.DiskBytes, t.DiskQuotaGB, t.DiskChecked, t.LastHealthAt, t.LastHealthOK, t.LastActiveAt,
 		t.LastError, t.CreatedAt, t.UpdatedAt, t.DeletedAt, t.TrashPath)
@@ -52,12 +52,12 @@ func (s *Store) CreateTenant(t *domain.Tenant) error {
 func (s *Store) UpdateTenant(t *domain.Tenant) error {
 	t.UpdatedAt = now()
 	_, err := s.db.Exec(`UPDATE tenants SET
-		display_name=?, uid=?, gid=?, port=?, status=?, version=?, cpu_quota=?, memory_max=?,
+		display_name=?, uid=?, gid=?, port=?, status=?, version=?, version_target=?, cpu_quota=?, memory_max=?,
 		tasks_max=?, home_dir=?, data_dir=?, unit_name=?, notes=?, ssh_enabled=?, sudo_enabled=?, disk_bytes=?,
 		disk_quota_gb=?, disk_checked_at=?, last_health_at=?, last_health_ok=?, last_active_at=?,
 		last_error=?, updated_at=?, deleted_at=?, trash_path=?
 		WHERE id=?`,
-		t.DisplayName, t.UID, t.GID, t.Port, t.Status, t.Version, t.CPUQuota, t.MemoryMax,
+		t.DisplayName, t.UID, t.GID, t.Port, t.Status, t.Version, t.VersionTarget, t.CPUQuota, t.MemoryMax,
 		t.TasksMax, t.HomeDir, t.DataDir, t.UnitName, t.Notes, t.SSHEnabled, t.SudoEnabled, t.DiskBytes,
 		t.DiskQuotaGB, t.DiskChecked, t.LastHealthAt, t.LastHealthOK, t.LastActiveAt,
 		t.LastError, t.UpdatedAt, t.DeletedAt, t.TrashPath, t.ID)
@@ -240,6 +240,25 @@ func (s *Store) SetTenantDisk(id int64, bytes int64, at string) error {
 func (s *Store) SetTenantVersion(id int64, version string) error {
 	_, err := s.db.Exec(`UPDATE tenants SET version=?, updated_at=? WHERE id=?`, version, now(), id)
 	return err
+}
+
+// TenantVersionTargets lists the versions any tenant's unit points at. The
+// version prune must never delete one of these, even if it is old.
+func (s *Store) TenantVersionTargets() (map[string]bool, error) {
+	rows, err := s.db.Query(`SELECT DISTINCT version_target FROM tenants WHERE version_target<>''`)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = rows.Close() }()
+	out := map[string]bool{}
+	for rows.Next() {
+		var v string
+		if scanErr := rows.Scan(&v); scanErr != nil {
+			return nil, scanErr
+		}
+		out[v] = true
+	}
+	return out, rows.Err()
 }
 
 // SetTenantLastActive records the newest message time seen in the tenant's own

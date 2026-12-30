@@ -53,12 +53,6 @@ func TestAutoUpgradePilotsThenAppliesToEveryone(t *testing.T) {
 	if res == nil || res.Version != "0.2.0" || res.PilotTenant != "alice" {
 		t.Fatalf("result = %+v", res)
 	}
-	if res.RolledBack {
-		t.Fatal("a clean rollout must not report a rollback")
-	}
-	if cur, _ := svc.CurrentVersion(); cur == nil || cur.Version != "0.2.0" {
-		t.Fatalf("current = %+v", cur)
-	}
 	for _, tenant := range []*domain.Tenant{alice, bob} {
 		fresh, getErr := svc.GetTenant(tenant.ID)
 		if getErr != nil {
@@ -86,16 +80,17 @@ func TestAutoUpgradePilotsThenAppliesToEveryone(t *testing.T) {
 	}
 }
 
-// A version that fails the pilot is put back and remembered, so the daily
-// schedule does not restart every instance for the same broken release again.
-func TestAutoUpgradePilotFailureRollsBackAndBlocksRetry(t *testing.T) {
+// A version that fails the pilot is remembered so the daily schedule does not
+// restart every instance for the same broken release again. The pilot tenant
+// stays on the new version, marked as errored: there is no rollback.
+func TestAutoUpgradePilotFailureIsReportedAndBlocksRetry(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
 	alice := createRunning(t, svc, "alice")
 	installTwoVersions(t, svc)
 	fastHealth(svc)
 	// The first restart of the pilot unit leaves it down, so the pilot health
-	// check fails; the rollback restart (second call) brings it back.
+	// check fails.
 	svc.Sys = &slowStartSystem{System: svc.Sys, restarts: map[string]int{}}
 
 	res, err := svc.autoApplyNewest(ctx, AuditContext{Actor: actorSystem})
@@ -105,12 +100,9 @@ func TestAutoUpgradePilotFailureRollsBackAndBlocksRetry(t *testing.T) {
 	if res == nil || !strings.Contains(err.Error(), "试点失败") {
 		t.Fatalf("err = %v res = %+v", err, res)
 	}
-	if cur, _ := svc.CurrentVersion(); cur == nil || cur.Version != "0.1.0" {
-		t.Fatalf("current after pilot rollback = %+v", cur)
-	}
 	fresh, _ := svc.GetTenant(alice.ID)
-	if fresh.Status != domain.StatusRunning {
-		t.Fatalf("pilot tenant after rollback = %+v", fresh)
+	if fresh.Status != domain.StatusError || fresh.VersionTarget != "0.2.0" {
+		t.Fatalf("pilot tenant after failure = %+v", fresh)
 	}
 	// No batch job may be created when the pilot already failed.
 	if _, total, _ := svc.ListAudit(store.AuditFilter{Action: "upgrade.apply", PageSize: 10}); total != 0 {
@@ -127,13 +119,13 @@ func TestAutoUpgradePilotFailureRollsBackAndBlocksRetry(t *testing.T) {
 	}
 }
 
-// A batch failure rolls the whole fleet back to the version it ran before,
-// including the pilot instance that already came up on the new one.
-func TestAutoUpgradeBatchFailureRollsFleetBack(t *testing.T) {
+// A batch failure is reported per instance and nothing is rolled back: the
+// pilot instance stays on the new version and the failed one is marked errored.
+func TestAutoUpgradeBatchFailureLeavesInstancesAsTheyAre(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
 	alice := createRunning(t, svc, "alice")
-	createRunning(t, svc, "bob")
+	bob := createRunning(t, svc, "bob")
 	installTwoVersions(t, svc)
 	fastHealth(svc)
 	// bob cannot be restarted, so the batch fails after the pilot (alice) has
@@ -144,15 +136,16 @@ func TestAutoUpgradeBatchFailureRollsFleetBack(t *testing.T) {
 	if err == nil {
 		t.Fatal("a failed batch must be reported")
 	}
-	if res == nil || !res.RolledBack {
+	if res == nil {
 		t.Fatalf("res = %+v", res)
 	}
-	if cur, _ := svc.CurrentVersion(); cur == nil || cur.Version != "0.1.0" {
-		t.Fatalf("current after batch rollback = %+v", cur)
-	}
 	fresh, _ := svc.GetTenant(alice.ID)
-	if fresh.Status != domain.StatusRunning || fresh.Version != "0.1.0" {
-		t.Fatalf("pilot tenant after batch rollback = %+v", fresh)
+	if fresh.Status != domain.StatusRunning || fresh.Version != "0.2.0" {
+		t.Fatalf("pilot tenant after batch failure = %+v", fresh)
+	}
+	failed, _ := svc.GetTenant(bob.ID)
+	if failed.Status != domain.StatusError || failed.VersionTarget != "0.2.0" {
+		t.Fatalf("failed tenant = %+v", failed)
 	}
 	if blocked, err := svc.Store.GetSettingValue(autoUpgradeLastKey); err != nil || blocked != "0.2.0" {
 		t.Fatalf("last handled version = %q %v", blocked, err)
@@ -203,6 +196,10 @@ func TestAutoUpgradeIsQuietWhenThereIsNothingToDo(t *testing.T) {
 		// instance for the version it already runs would be pure noise.
 		if err := svc.Store.SetTenantVersion(alice.ID, "0.2.0"); err != nil {
 			t.Fatal(err)
+		}
+		if t, _ := svc.GetTenant(alice.ID); t != nil {
+			t.VersionTarget = "0.2.0"
+			_ = svc.Store.UpdateTenant(t)
 		}
 		if res, err := svc.autoApplyNewest(ctx, AuditContext{}); res != nil || err != nil {
 			t.Fatalf("already running it = %+v %v", res, err)
@@ -330,13 +327,14 @@ func TestRunAutoUpgradeHandlesSuccessAndFailure(t *testing.T) {
 	svc.runAutoUpgrade(context.Background())
 
 	svc2 := newService(t)
-	createRunning(t, svc2, "alice")
+	alice2 := createRunning(t, svc2, "alice")
 	installTwoVersions(t, svc2)
 	fastHealth(svc2)
 	svc2.Sys = failRestartSystem{System: svc2.Sys, unit: svc2.Cfg.UnitName("alice")}
 	svc2.runAutoUpgrade(context.Background())
-	if cur, _ := svc2.CurrentVersion(); cur == nil || cur.Version != "0.1.0" {
-		t.Fatalf("failed rollout left current at %+v", cur)
+	fresh, _ := svc2.GetTenant(alice2.ID)
+	if fresh.Status != domain.StatusError || fresh.VersionTarget != "0.2.0" {
+		t.Fatalf("failed rollout left tenant at %+v", fresh)
 	}
 }
 
@@ -415,40 +413,6 @@ func TestRememberAutoUpgradeSwallowsWriteErrors(t *testing.T) {
 		t.Fatal(err)
 	}
 	svc.rememberAutoUpgrade("1.0.0")
-}
-
-func TestAutoUpgradeBatchFailureWithoutOldVersionDoesNotClaimRollback(t *testing.T) {
-	svc := newService(t)
-	ctx := context.Background()
-	createRunning(t, svc, "alice")
-	createRunning(t, svc, "bob")
-	// One version only: the first install becomes current, so there is no
-	// older version to roll back to when the batch fails.
-	if _, err := svc.InstallFromNpm(ctx, "0.2.0", AuditContext{}); err != nil {
-		t.Fatal(err)
-	}
-	fastHealth(svc)
-	svc.Sys = failRestartSystem{System: svc.Sys, unit: svc.Cfg.UnitName("bob")}
-	if cur, cerr := svc.Store.CurrentVersion(); cerr != nil || cur.Version != "0.2.0" {
-		t.Fatalf("unexpected current before rollout: %+v %v", cur, cerr)
-	}
-	if prev, perr := svc.Store.PreviousVersion(); perr == nil {
-		t.Fatalf("unexpected previous before rollout: %+v", prev)
-	}
-	res, err := svc.autoApplyNewest(ctx, AuditContext{Actor: actorSystem})
-	if err == nil || !strings.Contains(err.Error(), "没有可回滚") {
-		t.Fatalf("batch failure error = %v", err)
-	}
-	if res == nil || res.RolledBack {
-		t.Fatalf("res = %+v, RolledBack must be false without an old version", res)
-	}
-	if blocked, err := svc.Store.GetSettingValue(autoUpgradeLastKey); err != nil || blocked != "0.2.0" {
-		t.Fatalf("last handled version = %q %v", blocked, err)
-	}
-	res, err = svc.autoApplyNewest(ctx, AuditContext{Actor: actorSystem})
-	if err != nil || res != nil {
-		t.Fatalf("handled version must be skipped: %+v %v", res, err)
-	}
 }
 
 func TestAutoUpgradeBatchUsesCallerContextTimeout(t *testing.T) {

@@ -21,15 +21,16 @@ func TestApplyUpgradeWithPilotedVersion(t *testing.T) {
 	if _, err := svc.Pilot(ctx, "0.2.0", alice.ID, AuditContext{}); err != nil {
 		t.Fatal(err)
 	}
-	// Applying the version that is already current keeps 0.1.0 as rollback.
+	// Applying the version that is already current restarts the instance on
+	// it again and succeeds.
 	job, err := svc.ApplyUpgrade(ctx, "0.2.0", AuditContext{})
 	if err != nil {
 		t.Fatal(err)
 	}
 	waitJob(t, svc, job.ID, domain.JobSucceeded)
-	prev, err := svc.Store.PreviousVersion()
-	if err != nil || prev.Version != "0.1.0" {
-		t.Fatalf("previous = %+v %v", prev, err)
+	fresh, err := svc.GetTenant(alice.ID)
+	if err != nil || fresh.Version != "0.2.0" || fresh.VersionTarget != "0.2.0" {
+		t.Fatalf("tenant after apply = %+v %v", fresh, err)
 	}
 }
 
@@ -54,48 +55,38 @@ func (s *slowStartSystem) Restart(ctx context.Context, unit string) error {
 	return s.System.Restart(ctx, unit)
 }
 
-func (s *slowStartSystem) calls(unit string) int {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.restarts[unit]
-}
-
-// TestApplyUpgradeRollbackRestartsTimedOutTenants guards the fleet against a
-// half-done rollback. A tenant whose health check timed out may already run the
-// new binary, so the rollback has to restart it too; otherwise the instances
-// stay on the new version while "current" goes back to the old one and the
-// upgrade page keeps showing the old version forever.
-func TestApplyUpgradeRollbackRestartsTimedOutTenants(t *testing.T) {
+// A tenant whose health check fails during a batch upgrade is marked as
+// errored and left on the new version. Nothing is rolled back, and the other
+// tenants are upgraded as usual.
+func TestApplyUpgradeFailureMarksTenantAndDoesNotRollBack(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
 	alice := createRunning(t, svc, "alice")
+	bob := createRunning(t, svc, "bob")
 	for _, v := range []string{"0.1.0", "0.2.0"} {
 		if _, err := svc.InstallFromNpm(ctx, v, AuditContext{}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	fastHealth(svc)
-	sys := &slowStartSystem{System: svc.Sys, restarts: map[string]int{}}
-	svc.Sys = sys
+	svc.Sys = failRestartSystem{System: svc.Sys, unit: alice.UnitName}
 
 	job, err := svc.ApplyUpgrade(ctx, "0.2.0", AuditContext{})
 	if err != nil {
 		t.Fatal(err)
 	}
-	waitJob(t, svc, job.ID, domain.JobFailed)
+	waitJob(t, svc, job.ID, domain.JobPartial)
 
-	if got := sys.calls(alice.UnitName); got != 2 {
-		t.Fatalf("restart calls = %d, want 2 (upgrade + rollback)", got)
-	}
-	if cur, _ := svc.CurrentVersion(); cur == nil || cur.Version != "0.1.0" {
-		t.Fatalf("current after rollback = %+v", cur)
-	}
-	fresh, err := svc.GetTenant(alice.ID)
+	failed, err := svc.GetTenant(alice.ID)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if fresh.Status != domain.StatusRunning || fresh.Version != "0.1.0" {
-		t.Fatalf("tenant after rollback = %+v", fresh)
+	if failed.Status != domain.StatusError || failed.VersionTarget != "0.2.0" {
+		t.Fatalf("failed tenant = %+v", failed)
+	}
+	other, _ := svc.GetTenant(bob.ID)
+	if other.Status != domain.StatusRunning || other.Version != "0.2.0" {
+		t.Fatalf("other tenant = %+v", other)
 	}
 }
 

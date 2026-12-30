@@ -23,13 +23,16 @@ type Tenant struct {
 	Port        int    `json:"port"`
 	Status      string `json:"status"`
 	Version     string `json:"version"`
-	CPUQuota    string `json:"cpu_quota"`
-	MemoryMax   string `json:"memory_max"`
-	TasksMax    int    `json:"tasks_max"`
-	HomeDir     string `json:"home_dir"`
-	DataDir     string `json:"data_dir"`
-	UnitName    string `json:"unit_name"`
-	Notes       string `json:"notes"`
+	// VersionTarget is the version this tenant's systemd unit points at.
+	// Upgrading a tenant means changing this and restarting it.
+	VersionTarget string `json:"version_target"`
+	CPUQuota      string `json:"cpu_quota"`
+	MemoryMax     string `json:"memory_max"`
+	TasksMax      int    `json:"tasks_max"`
+	HomeDir       string `json:"home_dir"`
+	DataDir       string `json:"data_dir"`
+	UnitName      string `json:"unit_name"`
+	Notes         string `json:"notes"`
 	// SSHEnabled says whether the account has a login shell and a usable
 	// password. The password itself is never stored here: only the Linux
 	// password hash exists, and the plaintext is shown once at creation or
@@ -186,10 +189,10 @@ type Settings struct {
 	// NpmAutoHour is the hour of the day (0-23) the check runs at.
 	NpmAutoHour int `json:"npm_auto_hour"`
 	// NpmAutoApply rolls a newly downloaded version out on its own: pilot one
-	// running instance first, then upgrade the rest, and roll back when
-	// either step fails. It reuses the same pilot/apply/rollback steps the
-	// upgrade page uses. Off by default: downloading is harmless, restarting
-	// every instance is not.
+	// running instance first, then upgrade the rest; a failure is reported
+	// and left as is, nothing is rolled back. It reuses the same pilot/apply
+	// steps the upgrade page uses. Off by default: downloading is harmless,
+	// restarting every instance is not.
 	NpmAutoApply     bool   `json:"npm_auto_apply"`
 	TrashRetention   int    `json:"trash_retention_days"`
 	AuditRetention   int    `json:"audit_retention_days"`

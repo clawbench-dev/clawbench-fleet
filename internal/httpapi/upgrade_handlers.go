@@ -74,15 +74,6 @@ func (s *Server) handleApplyUpgrade(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, map[string]any{fieldJob: job})
 }
 
-func (s *Server) handleRollback(w http.ResponseWriter, r *http.Request) {
-	job, err := s.svc.Rollback(r.Context(), auditCtx(r))
-	if err != nil {
-		writeServiceErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusAccepted, map[string]any{fieldJob: job})
-}
-
 func (s *Server) handleSelfInfo(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, s.svc.SelfUpgradeInfo(r.Context()))
 }

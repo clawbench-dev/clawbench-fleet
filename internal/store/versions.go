@@ -66,22 +66,8 @@ func (s *Store) CurrentVersion() (*domain.Version, error) {
 	return &v, nil
 }
 
-func (s *Store) PreviousVersion() (*domain.Version, error) {
-	var v domain.Version
-	err := s.db.QueryRow(`SELECT id, version, path, sha256, size_bytes, uploaded_at, status
-		FROM versions WHERE status='previous' ORDER BY id DESC LIMIT 1`).
-		Scan(&v.ID, &v.Version, &v.Path, &v.SHA256, &v.SizeBytes, &v.UploadedAt, &v.Status)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, ErrNotFound
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &v, nil
-}
-
-// SetCurrentVersion moves the "current" marker and keeps exactly one previous
-// version so rollback has a target.
+// SetCurrentVersion moves the "current" marker to the newest installed
+// version. There is no rollback, so no "previous" marker is kept.
 func (s *Store) SetCurrentVersion(version string) error {
 	tx, err := s.db.Begin()
 	if err != nil {
@@ -89,16 +75,8 @@ func (s *Store) SetCurrentVersion(version string) error {
 	}
 	defer func() { _ = tx.Rollback() }()
 
-	var oldCurrent string
-	_ = tx.QueryRow(`SELECT version FROM versions WHERE status='current' LIMIT 1`).Scan(&oldCurrent)
-
-	if _, execErr := tx.Exec(`UPDATE versions SET status='installed' WHERE status IN ('current','previous')`); execErr != nil {
+	if _, execErr := tx.Exec(`UPDATE versions SET status='installed' WHERE status='current'`); execErr != nil {
 		return execErr
-	}
-	if oldCurrent != "" && oldCurrent != version {
-		if _, execErr := tx.Exec(`UPDATE versions SET status='previous' WHERE version=?`, oldCurrent); execErr != nil {
-			return execErr
-		}
 	}
 	res, err := tx.Exec(`UPDATE versions SET status='current' WHERE version=?`, version)
 	if err != nil {

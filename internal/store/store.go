@@ -72,6 +72,7 @@ func (s *Store) migrate() error {
 			port INTEGER NOT NULL UNIQUE,
 			status TEXT NOT NULL,
 			version TEXT NOT NULL DEFAULT '',
+			version_target TEXT NOT NULL DEFAULT '',
 			cpu_quota TEXT NOT NULL DEFAULT '',
 			memory_max TEXT NOT NULL DEFAULT '',
 			tasks_max INTEGER NOT NULL DEFAULT 0,
@@ -253,35 +254,69 @@ func (s *Store) migrate() error {
 	if err := s.addColumnIfMissing("tenants", "disk_quota_gb", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
+	// Instances used to share one "current" symlink; now each unit names its
+	// own version. Existing rows start on the version they last reported, so
+	// the backfill runs only in the migration that adds the column. The health
+	// endpoint reports the git tag ("v0.143.0") while version directories are
+	// named without it, so the leading "v" is dropped, and only versions that
+	// really exist in the library are written.
+	added, err := s.ensureColumn("tenants", "version_target", "TEXT NOT NULL DEFAULT ''")
+	if err != nil {
+		return fmt.Errorf("migrate: %w", err)
+	}
+	if added {
+		if _, err := s.db.Exec(`UPDATE tenants SET version_target =
+			CASE WHEN version LIKE 'v%' THEN substr(version, 2) ELSE version END
+			WHERE version<>'' AND EXISTS (
+				SELECT 1 FROM versions v WHERE v.version = CASE WHEN tenants.version LIKE 'v%' THEN substr(tenants.version, 2) ELSE tenants.version END
+			)`); err != nil {
+			return fmt.Errorf("migrate: %w", err)
+		}
+	}
+	// Repair a version_target that was written with the "v" prefix by an
+	// earlier build: only when the directory without the prefix is installed.
+	if _, err := s.db.Exec(`UPDATE tenants SET version_target = substr(version_target, 2)
+		WHERE version_target LIKE 'v%' AND EXISTS (
+			SELECT 1 FROM versions v WHERE v.version = substr(tenants.version_target, 2)
+		)`); err != nil {
+		return fmt.Errorf("migrate: %w", err)
+	}
 	return nil
 }
 
 // addColumnIfMissing is a tiny migration helper for columns added after the
 // first release. ALTER TABLE ADD COLUMN is cheap and never rewrites rows.
 func (s *Store) addColumnIfMissing(table, column, decl string) error {
+	_, err := s.ensureColumn(table, column, decl)
+	return err
+}
+
+// ensureColumn is addColumnIfMissing and reports whether the column was
+// actually added, so a one-time backfill can hang off the same migration.
+func (s *Store) ensureColumn(table, column, decl string) (bool, error) {
 	rows, err := s.db.Query(`SELECT name FROM pragma_table_info(?)`, table)
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() { _ = rows.Close() }()
 	found := false
 	for rows.Next() {
 		var name string
 		if scanErr := rows.Scan(&name); scanErr != nil {
-			return scanErr
+			return false, scanErr
 		}
 		if name == column {
 			found = true
 		}
 	}
 	if rowsErr := rows.Err(); rowsErr != nil {
-		return rowsErr
+		return false, rowsErr
 	}
 	if found {
-		return nil
+		return false, nil
 	}
 	_, err = s.db.Exec(`ALTER TABLE ` + table + ` ADD COLUMN ` + column + ` ` + decl)
-	return err
+	return err == nil, err
 }
 
 func now() string { return time.Now().Format(time.RFC3339) }

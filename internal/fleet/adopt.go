@@ -746,6 +746,12 @@ func (s *Service) insertAdoptedTenant(c AdoptCandidate) (*domain.Tenant, string)
 		// Adoption keeps the account's existing login setup. The operator can
 		// turn SSH on from the detail page, which will assign a new password.
 		SSHEnabled: false,
+		// Pin the version the instance is already running so its rewritten
+		// unit names that version directory instead of the shared symlink.
+		// The health endpoint reports the git tag ("v0.143.0"); resolve it to
+		// the installed directory name and fall back to the newest build when
+		// that version is not in the library.
+		VersionTarget: firstNonEmpty(s.resolveVersionTarget(c.Version), s.newestInstalledVersion()),
 	}
 	s.createMu.Lock()
 	defer s.createMu.Unlock()

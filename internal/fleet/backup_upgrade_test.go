@@ -229,7 +229,7 @@ func TestBackupAll(t *testing.T) {
 	}
 }
 
-func TestUpgradePilotAndRollback(t *testing.T) {
+func TestUpgradePilotAndSingleTenant(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
 	alice := createRunning(t, svc, "alice")
@@ -238,37 +238,37 @@ func TestUpgradePilotAndRollback(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if cur, _ := svc.CurrentVersion(); cur.Version != "0.1.0" {
-		t.Fatalf("first install should be current, got %+v", cur)
+	if cur, _ := svc.CurrentVersion(); cur.Version != "0.2.0" {
+		t.Fatalf("newest install should be current, got %+v", cur)
 	}
 	if _, err := svc.Pilot(ctx, "0.2.0", alice.ID, AuditContext{}); err != nil {
 		t.Fatalf("pilot: %v", err)
 	}
-	if cur, _ := svc.CurrentVersion(); cur.Version != "0.2.0" {
-		t.Fatalf("pilot should move current, got %+v", cur)
+	if fresh, _ := svc.GetTenant(alice.ID); fresh.VersionTarget != "0.2.0" || fresh.Version != "0.2.0" {
+		t.Fatalf("pilot should move the tenant to 0.2.0, got %+v", fresh)
 	}
-	if _, svc := svc.Pilot(ctx, "0.2.0", 999, AuditContext{}); svc == nil {
+	if _, err := svc.Pilot(ctx, "0.2.0", 999, AuditContext{}); err == nil {
 		t.Fatal("pilot on a missing tenant must fail")
 	}
+	if _, err := svc.Pilot(ctx, "9.9.9", alice.ID, AuditContext{}); err == nil {
+		t.Fatal("pilot on an unknown version must fail")
+	}
 
-	// Switch back so there is a current and a previous version to roll between.
-	if err := svc.SetCurrentVersion("0.1.0"); err != nil {
-		t.Fatal(err)
+	// A single tenant can be moved back to the older version from its own
+	// page, because the old build is still in the library.
+	if _, err := svc.UpgradeTenant(ctx, alice.ID, "0.1.0", AuditContext{}); err != nil {
+		t.Fatalf("upgrade tenant: %v", err)
 	}
-	previous, err := svc.Store.PreviousVersion()
-	if err != nil {
-		t.Fatalf("previous version: %v", err)
+	fresh, _ := svc.GetTenant(alice.ID)
+	if fresh.VersionTarget != "0.1.0" || fresh.Version != "0.1.0" {
+		t.Fatalf("tenant after single upgrade = %+v", fresh)
 	}
-	if previous.Version != "0.2.0" {
-		t.Fatalf("previous = %+v", previous)
+	// An empty version means the newest installed one.
+	if _, err := svc.UpgradeTenant(ctx, alice.ID, "", AuditContext{}); err != nil {
+		t.Fatalf("upgrade tenant to newest: %v", err)
 	}
-	job, err := svc.Rollback(ctx, AuditContext{})
-	if err != nil {
-		t.Fatalf("rollback: %v", err)
-	}
-	waitJob(t, svc, job.ID, domain.JobSucceeded)
-	if cur, _ := svc.CurrentVersion(); cur.Version != previous.Version {
-		t.Fatalf("rollback should switch to %s, got %+v", previous.Version, cur)
+	if fresh, _ := svc.GetTenant(alice.ID); fresh.Version != "0.2.0" {
+		t.Fatalf("tenant after default upgrade = %+v", fresh)
 	}
 }
 
@@ -284,8 +284,8 @@ func TestApplyUpgradeGuards(t *testing.T) {
 	if _, svc := svc.ApplyUpgrade(ctx, "0.1.0", AuditContext{}); svc == nil {
 		t.Fatal("applying with no running tenants must fail")
 	}
-	if _, svc := svc.Rollback(ctx, AuditContext{}); svc == nil {
-		t.Fatal("rollback without a previous version must fail")
+	if _, err := svc.UpgradeTenant(ctx, 999, "0.1.0", AuditContext{}); err == nil {
+		t.Fatal("upgrading a missing tenant must fail")
 	}
 }
 

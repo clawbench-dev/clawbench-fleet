@@ -265,7 +265,7 @@ const diskPercent = computed(() => {
           <router-link class="small" to="/upgrades">升级中心</router-link>
         </div>
         <div class="row-between" style="margin-bottom: 12px">
-          <span class="small muted">当前版本</span>
+          <span class="small muted">最新版本</span>
           <span class="tag">{{ data?.current_version || '未上传' }}</span>
         </div>
         <div v-if="data?.recent_jobs?.length" class="stack">

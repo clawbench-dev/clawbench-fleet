@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strconv"
 	"testing"
 
 	"clawbench-fleet/internal/fleet"
@@ -76,8 +77,8 @@ func TestUpgradeUploadAndJobs(t *testing.T) {
 	if status := c.json(http.MethodPost, "/api/upgrades/9.8.7/apply", nil, &job); status != http.StatusAccepted {
 		t.Fatalf("apply = %d", status)
 	}
-	if status := c.json(http.MethodPost, "/api/upgrades/rollback", nil, nil); status != http.StatusAccepted && status != http.StatusBadRequest {
-		t.Fatalf("rollback = %d", status)
+	if status := c.json(http.MethodPost, "/api/upgrades/rollback", nil, nil); status != http.StatusNotFound {
+		t.Fatalf("rollback must be gone = %d", status)
 	}
 	if status := c.json(http.MethodPost, "/api/upgrades/9.9.9/apply", nil, nil); status != http.StatusBadRequest {
 		t.Fatalf("apply unknown version = %d", status)
@@ -166,5 +167,47 @@ func TestSelfUpgradeRejectsIncompleteUploads(t *testing.T) {
 	status, body := c.request(http.MethodPost, "/api/upgrades/self", map[string]string{"file": "not-a-file"})
 	if status != http.StatusBadRequest {
 		t.Fatalf("non-multipart upload = %d %s", status, body)
+	}
+}
+
+// The tenant page can move one instance to a version of its choice, defaulting
+// to the newest installed one when none is named.
+func TestTenantUpgradeEndpoint(t *testing.T) {
+	c, platform := newTestClient(t)
+	if _, err := platform.Svc.InstallFromNpm(t.Context(), "0.142.0", fleet.AuditContext{Actor: "tester"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := platform.Svc.InstallFromNpm(t.Context(), "0.143.0", fleet.AuditContext{Actor: "tester"}); err != nil {
+		t.Fatal(err)
+	}
+	created := createTenant(t, c, "alice")
+	waitForStatus(t, c, tenantID(t, created))
+
+	var got struct {
+		Tenant map[string]any `json:"tenant"`
+	}
+	if status := c.json(http.MethodPost, "/api/tenants/"+strconv.FormatInt(tenantID(t, created), 10)+"/upgrade", map[string]any{}, &got); status != http.StatusOK {
+		t.Fatalf("upgrade = %d %+v", status, got)
+	}
+	if got.Tenant["version"] != "0.143.0" || got.Tenant["version_target"] != "0.143.0" {
+		t.Fatalf("tenant after upgrade = %+v", got.Tenant)
+	}
+
+	// An explicit older version still works: old builds stay in the library.
+	got = struct {
+		Tenant map[string]any `json:"tenant"`
+	}{}
+	if status := c.json(http.MethodPost, "/api/tenants/"+strconv.FormatInt(tenantID(t, created), 10)+"/upgrade", map[string]any{"version": "0.142.0"}, &got); status != http.StatusOK {
+		t.Fatalf("upgrade to older = %d %+v", status, got)
+	}
+	if got.Tenant["version"] != "0.142.0" {
+		t.Fatalf("tenant after older upgrade = %+v", got.Tenant)
+	}
+
+	if status := c.json(http.MethodPost, "/api/tenants/"+strconv.FormatInt(tenantID(t, created), 10)+"/upgrade", map[string]any{"version": "9.9.9"}, nil); status != http.StatusBadRequest {
+		t.Fatalf("unknown version = %d", status)
+	}
+	if status := c.json(http.MethodPost, "/api/tenants/99999/upgrade", map[string]any{}, nil); status != http.StatusNotFound {
+		t.Fatalf("missing tenant = %d", status)
 	}
 }

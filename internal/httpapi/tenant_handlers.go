@@ -225,6 +225,39 @@ func (s *Server) tenantAction(w http.ResponseWriter, r *http.Request, fn func(in
 	writeJSON(w, http.StatusOK, map[string]any{fieldTenant: s.svc.TenantDTOFor(*t, r.Host)})
 }
 
+// handleTenantUpgrade moves one instance onto a version. An empty version
+// means the newest installed one; the page only offers versions already in the
+// library.
+func (s *Server) handleTenantUpgrade(w http.ResponseWriter, r *http.Request) {
+	id, err := pathID(r)
+	if err != nil {
+		writeErr(w, http.StatusBadRequest, "bad_id", err.Error())
+		return
+	}
+	var body struct {
+		Version string `json:"version"`
+	}
+	// An empty body (no Content-Length, or Content-Length 0) means "newest
+	// installed version". Only a body that is present and malformed is an error.
+	if r.ContentLength != 0 {
+		if decErr := decodeJSONOptional(w, r, &body); !decErr {
+			return
+		}
+	}
+	t, err := s.svc.UpgradeTenant(r.Context(), id, body.Version, auditCtx(r))
+	if err != nil {
+		if t == nil {
+			writeServiceErr(w, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]any{
+			fieldTenant: s.svc.TenantDTOFor(*t, r.Host), fieldWarning: err.Error(),
+		})
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{fieldTenant: s.svc.TenantDTOFor(*t, r.Host)})
+}
+
 func (s *Server) handleResetPassword(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {

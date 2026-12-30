@@ -43,7 +43,7 @@ async function save() {
         </label>
         <label class="row small">
           <input v-model="form.npm_auto_apply" class="checkbox" type="checkbox" />
-          下载完自动升级：先试点一个实例，通过后升级全部，失败自动回退
+          下载完自动升级：先试点一个实例，通过后升级全部，失败只标错不回退
         </label>
         <div class="form-grid">
           <div class="field">
@@ -60,7 +60,7 @@ async function save() {
         </div>
         <div class="small muted-2">
           <template v-if="form.npm_auto_apply">
-            升级前会先升级一个运行中的实例做试点，健康检查通过后再升级其余实例；试点或批量任一步失败都会切回旧版本，并记住这个版本不再自动重试。
+            升级前会先升级一个运行中的实例做试点，健康检查通过后再升级其余实例；试点或批量任一步失败都只标错、不回退，并记住这个版本不再自动重试。
           </template>
           <template v-else>
             下载好的版本会出现在「升级中心」，试点和批量升级仍然要你自己点。

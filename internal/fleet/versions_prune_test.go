@@ -71,16 +71,12 @@ func TestPruneVersionsKeepsNewestFive(t *testing.T) {
 	}
 }
 
-// A rollback target and the version the current symlink points at must survive
-// even when they are older than the five newest builds.
-func TestPruneVersionsKeepsCurrentAndPrevious(t *testing.T) {
+// The version the "current" marker and symlink point at must survive even
+// when it is older than the five newest builds: new instances default to it.
+func TestPruneVersionsKeepsCurrentMarker(t *testing.T) {
 	svc := newService(t)
 	for _, v := range []string{"0.1.0", "0.2.0", "0.3.0", "0.4.0", "0.5.0", "0.6.0", "0.7.0", "0.8.0"} {
 		seedVersion(t, svc, v)
-	}
-	// Roll back to 0.1.0: it is current, 0.8.0 is the previous version.
-	if err := svc.SetCurrentVersion("0.8.0"); err != nil {
-		t.Fatal(err)
 	}
 	if err := svc.SetCurrentVersion("0.1.0"); err != nil {
 		t.Fatal(err)
@@ -100,7 +96,7 @@ func TestPruneVersionsKeepsCurrentAndPrevious(t *testing.T) {
 		}
 	}
 	if len(got) != versionLibraryKeep+1 {
-		t.Fatalf("versions left = %v, want %d (five newest plus the old current)", got, versionLibraryKeep+1)
+		t.Fatalf("versions left = %v, want %d (five newest plus the current marker)", got, versionLibraryKeep+1)
 	}
 }
 

@@ -89,9 +89,6 @@ func TestClosedStoreVersionErrors(t *testing.T) {
 	if _, err := st.CurrentVersion(); err == nil {
 		t.Fatal("current version on a closed store should fail")
 	}
-	if _, err := st.PreviousVersion(); err == nil {
-		t.Fatal("previous version on a closed store should fail")
-	}
 	if err := st.SetCurrentVersion("1.0.0"); err == nil {
 		t.Fatal("set current on a closed store should fail")
 	}

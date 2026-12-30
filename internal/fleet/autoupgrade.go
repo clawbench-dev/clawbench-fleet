@@ -15,10 +15,11 @@ import (
 // It is the only thing that stops the schedule from repeating itself, and it
 // has to cover both cases:
 //
-//   - A failed version stays in the library after the rollback, so without a
-//     record the next run would restart every instance for it again.
+//   - A failed version stays in the library, so without a record the next run
+//     would restart every instance for it again.
 //   - A successful version is the newest installed one, so after an operator
-//     rolls back by hand the schedule would push it right back.
+//     moves an instance back to an older version by hand the schedule would
+//     push it right back.
 const autoUpgradeLastKey = "auto_upgrade_last_version"
 
 // AutoUpgradeResult describes one automatic rollout, for the audit log and
@@ -30,16 +31,12 @@ type AutoUpgradeResult struct {
 	PilotTenant string
 	// JobID is the batch job created after the pilot passed.
 	JobID int64
-	// RolledBack is true when the batch failed and the fleet went back to the
-	// version it was running before.
-	RolledBack bool
 }
 
 // autoApplyNewest rolls out the newest installed version when the fleet is not
 // already on it: pilot one instance first, then upgrade the rest through the
-// same batch job the upgrade page creates. Both halves are the existing code
-// paths, so a failed pilot or a failed batch rolls back exactly the way a
-// manual upgrade does.
+// same batch job the upgrade page creates. A failed pilot or batch is reported
+// and left as is; there is no rollback.
 //
 // It returns (nil, nil) when there is nothing to do: no version installed, no
 // running instance, or this version was already handled.
@@ -58,12 +55,11 @@ func (s *Service) autoApplyNewest(ctx context.Context, ac AuditContext) (*AutoUp
 	if len(tenants) == 0 {
 		return nil, nil
 	}
-	// "current" only says which version a new instance starts with; the first
-	// version ever installed becomes current on its own. The fleet counts as
-	// upgraded only when every running instance already reports the version.
+	// The fleet counts as upgraded only when every running instance already
+	// reports the version.
 	if s.allTenantsOn(target, tenants) {
-		// The fleet is already there: record it so a later manual rollback
-		// is not pushed right back on the next schedule run.
+		// The fleet is already there: record it so a later manual move back to
+		// an older version is not pushed right back on the next schedule run.
 		s.rememberAutoUpgrade(target)
 		return nil, nil
 	}
@@ -72,62 +68,34 @@ func (s *Service) autoApplyNewest(ctx context.Context, ac AuditContext) (*AutoUp
 	}
 	defer s.endUpgrade()
 
-	oldVersion, jobID, rolloutErr := s.autoRollout(ctx, ac, target, tenants)
-	res := &AutoUpgradeResult{Version: target, PilotTenant: tenants[0].Username, JobID: jobID, RolledBack: rolloutErr != nil && oldVersion != ""}
-	if rolloutErr == nil {
-		return res, nil
-	}
-	res.RolledBack = oldVersion != ""
-	return res, rolloutErr
+	return s.autoRollout(ctx, ac, target, tenants)
 }
 
-// autoRollout runs pilot then batch under the upgrade lock and returns the
-// rollback target, the batch job id and any error. On batch failure it
-// restores that target.
-func (s *Service) autoRollout(ctx context.Context, ac AuditContext, target string, tenants []domain.Tenant) (string, int64, error) {
-	// The "previous" for a failed rollout is the version that was current
-	// before the pilot switched the symlink, not the target itself.
-	current, _ := s.Store.CurrentVersion()
-	oldVersion := ""
-	if current != nil && current.Version != target {
-		oldVersion = current.Version
-	} else if prev, err := s.Store.PreviousVersion(); err == nil {
-		oldVersion = prev.Version
-	}
+// autoRollout runs pilot then batch under the upgrade lock. A failure is
+// reported and the handled version remembered; nothing is rolled back.
+func (s *Service) autoRollout(ctx context.Context, ac AuditContext, target string, tenants []domain.Tenant) (*AutoUpgradeResult, error) {
 	pilot := tenants[0]
-	detail := map[string]any{fieldVersion: target, "previous": oldVersion, "pilot_tenant": pilot.Username}
-	if _, pilotErr := s.pilotLocked(ctx, target, pilot.ID, ac); pilotErr != nil {
-		// pilotLocked already put the symlink and the pilot instance back.
+	detail := map[string]any{fieldVersion: target, "pilot_tenant": pilot.Username}
+	res := &AutoUpgradeResult{Version: target, PilotTenant: pilot.Username}
+	if _, pilotErr := s.upgradeTenantLocked(ctx, target, pilot.ID, true, ac); pilotErr != nil {
 		s.rememberAutoUpgrade(target)
 		s.Audit(ac, "upgrade.auto", nil, detail, pilotErr)
-		return oldVersion, 0, fmt.Errorf("自动升级试点失败，已回退：%w", pilotErr)
+		return res, fmt.Errorf("自动升级试点失败：%w", pilotErr)
 	}
 	cause := errors.New("批量升级失败")
 	jobID, done, batchErr := s.autoBatch(ctx, ac, target)
+	res.JobID = jobID
 	if batchErr == nil && done {
 		detail["upgraded"] = len(tenants)
 		s.Audit(ac, "upgrade.auto", nil, detail, nil)
-		return oldVersion, jobID, nil
+		return res, nil
 	}
 	if batchErr != nil {
 		cause = batchErr
 	}
-	// The pilot passed but the batch did not run or did not succeed: put the
-	// fleet back on the old version instead of leaving one instance alone on
-	// the new one.
-	if oldVersion != "" {
-		s.rollbackFleet(ctx, oldVersion, tenants)
-		detail["rolled_back_to"] = oldVersion
-	} else {
-		cause = fmt.Errorf("%w（没有可回滚的旧版本）", cause)
-		detail["rolled_back_to"] = ""
-	}
 	s.rememberAutoUpgrade(target)
 	s.Audit(ac, "upgrade.auto", nil, detail, cause)
-	if oldVersion != "" {
-		return oldVersion, jobID, fmt.Errorf("自动升级 %s 失败，已回滚到 %s：%w", target, oldVersion, cause)
-	}
-	return oldVersion, jobID, fmt.Errorf("自动升级 %s 失败，没有可回滚的旧版本：%w", target, cause)
+	return res, fmt.Errorf("自动升级 %s 失败：%w", target, cause)
 }
 
 func (s *Service) autoBatch(ctx context.Context, ac AuditContext, target string) (int64, bool, error) {

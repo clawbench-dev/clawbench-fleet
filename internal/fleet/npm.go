@@ -13,7 +13,6 @@ import (
 	"time"
 
 	"clawbench-fleet/internal/domain"
-	"clawbench-fleet/internal/store"
 	"clawbench-fleet/internal/sysops"
 )
 
@@ -98,8 +97,7 @@ var npmUpgradeMu sync.Mutex
 
 // InstallFromNpm downloads one version into a throwaway directory and copies
 // only the executable into the versions directory, so it ends up exactly where
-// an uploaded binary would. The old version stays untouched and rollback keeps
-// working.
+// an uploaded binary would. The old version stays untouched in the library.
 func (s *Service) InstallFromNpm(ctx context.Context, version string, ac AuditContext) (*domain.Version, error) {
 	version = strings.TrimSpace(version)
 	if !versionRe.MatchString(version) {
@@ -165,10 +163,10 @@ func (s *Service) installFromNpmLocked(ctx context.Context, version string, ac A
 	if err := s.Store.CreateVersion(v); err != nil {
 		return nil, err
 	}
-	if _, err := s.Store.CurrentVersion(); errors.Is(err, store.ErrNotFound) {
-		if err := s.SetCurrentVersion(label); err != nil {
-			return nil, err
-		}
+	if err := s.syncNewestCurrent(); err != nil {
+		return nil, err
+	}
+	if cur, err := s.Store.CurrentVersion(); err == nil && cur.Version == label {
 		v.Status = "current"
 	}
 	s.pruneVersions()
@@ -202,9 +200,10 @@ func (s *Service) publishedVersions(ctx context.Context) (latest string, missing
 	if latest == "" {
 		return "", nil, errors.New("npm 上没有找到可用的版本")
 	}
-	// "Older than what is already here" is the interesting case: after a
-	// rollback the library holds a newer build than the one running, and
-	// pulling old versions back in would only clutter the page.
+	// "Older than what is already here" is the interesting case: an instance
+	// may have been moved back to an older build, so the library can hold a
+	// newer one than what runs; pulling old versions back in would only
+	// clutter the page.
 	newestLocal := ""
 	if versions, listErr := s.Store.ListVersions(); listErr == nil {
 		for _, v := range versions {

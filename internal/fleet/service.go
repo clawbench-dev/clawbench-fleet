@@ -481,7 +481,7 @@ func (s *Service) beginUpgrade() error {
 	s.upgradeMu.Lock()
 	defer s.upgradeMu.Unlock()
 	if s.upgrading {
-		return errors.New("已有升级或回滚任务正在进行，请等它结束")
+		return errors.New("已有升级任务正在进行，请等它结束")
 	}
 	s.upgrading = true
 	return nil
@@ -1024,6 +1024,16 @@ func (s *Service) allocateUID(ctx context.Context) (int, error) {
 	return 0, errors.New("UID 范围里没有空闲值了")
 }
 
+// binaryPath is the Clawbench executable this tenant's unit runs. Each tenant
+// names its own version; only a tenant with no version target yet (a row from
+// before per-tenant versions) falls back to the shared "current" symlink.
+func (s *Service) binaryPath(t *domain.Tenant) string {
+	if t.VersionTarget != "" {
+		return filepath.Join(s.Cfg.VersionsDir(), t.VersionTarget, "clawbench")
+	}
+	return filepath.Join(s.Cfg.Clawbench.InstallDir, "current", "clawbench")
+}
+
 func (s *Service) unitContent(t *domain.Tenant) string {
 	// NoNewPrivileges=true stops sudo from working inside the instance. It is
 	// the only thing that keeps an account with sudo rights from using them,
@@ -1044,7 +1054,7 @@ Group=%s
 WorkingDirectory=%s
 Environment=HOME=%s
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
-ExecStart=%s/current/clawbench --port %d --data-dir %s
+ExecStart=%s --port %d --data-dir %s
 Restart=always
 RestartSec=3
 TimeoutStopSec=30
@@ -1057,7 +1067,7 @@ TasksMax=%d
 WantedBy=multi-user.target
 `,
 		t.Username, t.Username, t.Username, t.HomeDir, t.HomeDir,
-		s.Cfg.Clawbench.InstallDir, t.Port, t.DataDir,
+		s.binaryPath(t), t.Port, t.DataDir,
 		t.CPUQuota, t.MemoryMax, t.TasksMax, noNewPrivileges)
 }
 

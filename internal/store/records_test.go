@@ -1,7 +1,9 @@
 package store
 
 import (
+	"database/sql"
 	"errors"
+	"path/filepath"
 	"testing"
 
 	"clawbench-fleet/internal/domain"
@@ -193,14 +195,14 @@ func TestVersions(t *testing.T) {
 	if cur, _ := st.CurrentVersion(); cur.Version != "1.0.0" {
 		t.Fatalf("current = %+v", cur)
 	}
-	if _, err := st.PreviousVersion(); !errors.Is(err, ErrNotFound) {
-		t.Fatalf("first switch has no previous version: %v", err)
-	}
 	if err := st.SetCurrentVersion("1.2.0"); err != nil {
 		t.Fatal(err)
 	}
-	if prev, _ := st.PreviousVersion(); prev.Version != "1.0.0" {
-		t.Fatalf("previous = %+v", prev)
+	versions, _ := st.ListVersions()
+	for _, v := range versions {
+		if v.Status == "previous" {
+			t.Fatalf("there is no rollback target any more: %+v", v)
+		}
 	}
 	if err := st.SetCurrentVersion("9.9.9"); !errors.Is(err, ErrNotFound) {
 		t.Fatalf("unknown version = %v", err)
@@ -208,7 +210,7 @@ func TestVersions(t *testing.T) {
 	if cur, _ := st.CurrentVersion(); cur.Version != "1.2.0" {
 		t.Fatalf("failed switch must not move current, got %+v", cur)
 	}
-	versions, err := st.ListVersions()
+	versions, err = st.ListVersions()
 	if err != nil || len(versions) != 3 {
 		t.Fatalf("list = %d %v", len(versions), err)
 	}
@@ -267,5 +269,102 @@ func TestGuestReports(t *testing.T) {
 	}
 	if list, _ = st.ListGuestReports(false, 10); len(list) != 2 {
 		t.Fatalf("resolved reports still listed: %d", len(list))
+	}
+}
+
+// TenantVersionTargets lists the versions any tenant points at, and a tenant
+// whose version was recorded before the column existed gets it filled in by
+// the migration.
+func TestTenantVersionTargets(t *testing.T) {
+	st := openTestStore(t)
+	alice := newTenant("alice", 21001, domain.StatusRunning)
+	alice.VersionTarget = "1.2.0"
+	if err := st.CreateTenant(alice); err != nil {
+		t.Fatal(err)
+	}
+	bob := newTenant("bob", 21004, domain.StatusRunning)
+	if err := st.CreateTenant(bob); err != nil {
+		t.Fatal(err)
+	}
+	targets, err := st.TenantVersionTargets()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !targets["1.2.0"] || len(targets) != 1 {
+		t.Fatalf("targets = %+v", targets)
+	}
+	if _, err := st.TenantVersionTargets(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := closedStore(t).TenantVersionTargets(); err == nil {
+		t.Fatal("targets on a closed store should fail")
+	}
+}
+
+// The version_target backfill runs only in the migration that adds the column,
+// drops the leading "v" the health endpoint reports, and only accepts versions
+// that exist in the library. An empty target set later is not refilled on the
+// next open.
+func TestVersionTargetMigrationBackfill(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "fleet.db")
+	// Build a database that predates the version_target column.
+	db, err := sql.Open("sqlite", path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, stmt := range []string{
+		`CREATE TABLE tenants (id INTEGER PRIMARY KEY AUTOINCREMENT, username TEXT NOT NULL UNIQUE,
+			display_name TEXT NOT NULL DEFAULT '', uid INTEGER NOT NULL DEFAULT 0, gid INTEGER NOT NULL DEFAULT 0,
+			port INTEGER NOT NULL UNIQUE, status TEXT NOT NULL, version TEXT NOT NULL DEFAULT '',
+			cpu_quota TEXT NOT NULL DEFAULT '', memory_max TEXT NOT NULL DEFAULT '', tasks_max INTEGER NOT NULL DEFAULT 0,
+			home_dir TEXT NOT NULL DEFAULT '', data_dir TEXT NOT NULL DEFAULT '', unit_name TEXT NOT NULL DEFAULT '',
+			notes TEXT NOT NULL DEFAULT '', ssh_enabled INTEGER NOT NULL DEFAULT 0, sudo_enabled INTEGER NOT NULL DEFAULT 0,
+			disk_bytes INTEGER NOT NULL DEFAULT 0, disk_quota_gb INTEGER NOT NULL DEFAULT 0, disk_checked_at TEXT NOT NULL DEFAULT '',
+			last_health_at TEXT NOT NULL DEFAULT '', last_health_ok INTEGER NOT NULL DEFAULT 0, last_active_at TEXT NOT NULL DEFAULT '',
+			last_error TEXT NOT NULL DEFAULT '', created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+			deleted_at TEXT NOT NULL DEFAULT '', trash_path TEXT NOT NULL DEFAULT '')`,
+		`CREATE TABLE versions (id INTEGER PRIMARY KEY AUTOINCREMENT, version TEXT NOT NULL UNIQUE, path TEXT NOT NULL,
+			sha256 TEXT NOT NULL, size_bytes INTEGER NOT NULL, uploaded_at TEXT NOT NULL, status TEXT NOT NULL)`,
+		`INSERT INTO versions(version, path, sha256, size_bytes, uploaded_at, status) VALUES('0.143.0','/p','s',1,'t','installed')`,
+		`INSERT INTO tenants(username, port, status, version, created_at, updated_at) VALUES('tagged',21001,'running','v0.143.0','t','t')`,
+		`INSERT INTO tenants(username, port, status, version, created_at, updated_at) VALUES('plain',21002,'running','0.143.0','t','t')`,
+		`INSERT INTO tenants(username, port, status, version, created_at, updated_at) VALUES('unknown',21003,'running','0.999.0','t','t')`,
+	} {
+		if _, err := db.Exec(stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_ = db.Close()
+
+	st, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	want := map[string]string{"tagged": "0.143.0", "plain": "0.143.0", "unknown": ""}
+	for name, w := range want {
+		got, getErr := st.GetTenantByUsername(name)
+		if getErr != nil {
+			t.Fatal(getErr)
+		}
+		if got.VersionTarget != w {
+			t.Fatalf("%s version_target = %q, want %q", name, got.VersionTarget, w)
+		}
+	}
+	// Clear a target and reopen: the backfill must not run again.
+	plain, _ := st.GetTenantByUsername("plain")
+	plain.VersionTarget = ""
+	if err := st.UpdateTenant(plain); err != nil {
+		t.Fatal(err)
+	}
+	_ = st.Close()
+	st2, err := Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st2.Close() })
+	again, _ := st2.GetTenantByUsername("plain")
+	if again.VersionTarget != "" {
+		t.Fatalf("backfill ran again: %+v", again)
 	}
 }

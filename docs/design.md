@@ -18,9 +18,9 @@
 ### 2.1 目标
 
 - 批量建号：一次导入几十到几百个员工，自动建 Linux 账号、分配端口、生成配置、拉起服务。
-- 统一运维：启停、重启、看日志、重置密码、看资源用量、备份恢复、升级回滚。
+- 统一运维：启停、重启、看日志、重置密码、看资源用量、备份恢复、版本升级。
 - 出错可追：所有写操作留审计记录，谁在什么时候对谁做了什么。
-- 出错可退：升级失败能回滚，删除有回收站，备份能恢复。
+- 出错可退：删除有回收站，备份能恢复。
 - 部署简单：一个二进制 + 一个 systemd 服务，不依赖外部数据库和消息队列。
 
 ### 2.2 非目标（第一版明确不做）
@@ -94,9 +94,9 @@
    SQLite          systemd/useradd   /opt/clawbench-fleet   /var/lib/clawbench-fleet
    fleet.db         journalctl        versions/<版本>/       backups/ trash/ logs/
                                          │
-                                         │ current 软链
+                                         │ 每个单元各指一个版本
                                          ▼
-                              /opt/clawbench-fleet/current/clawbench
+                              /opt/clawbench-fleet/versions/<版本>/clawbench
                                          │
               ┌──────────────────────────┼──────────────────────────┐
               ▼                          ▼                          ▼
@@ -116,7 +116,7 @@
 | Fleet Web | 平台前端。Vue 3 + Vite，构建后内嵌进 Go 二进制 |
 | `fleet.db` | 平台自己的 SQLite。存租户、端口、备份、审计、管理员、版本、任务 |
 | systemd | 真正托管每个租户的 Clawbench 进程，负责开机自启、崩溃重启、资源限制 |
-| `clawbench` | 被管理的实例程序。全机一份，通过 `current` 软链切换版本 |
+| `clawbench` | 被管理的实例程序。按版本存放在 `versions/<版本>/`，每个实例的 systemd 单元指向自己用的那一版，可同时运行不同版本 |
 
 ### 4.2 为什么平台要独立跑、而且要 root
 
@@ -133,7 +133,7 @@
 | 路径 | 用途 | 属主/权限 |
 |---|---|---|
 | `/opt/clawbench-fleet/versions/<版本>/clawbench` | 每个版本的 Clawbench 二进制 | root:root 0755 |
-| `/opt/clawbench-fleet/current` | 指向当前版本的软链 | root:root |
+| `/opt/clawbench-fleet/current` | 指向最新安装版本的软链；只给升级前遗留的、没有 `version_target` 的旧记录兜底 | root:root |
 | `/etc/clawbench-fleet/config.yaml` | 平台自己的配置 | root:root 0600 |
 | `/var/lib/clawbench-fleet/fleet.db` | 平台数据库 | root:root 0600 |
 | `/var/lib/clawbench-fleet/backups/<登录名>/<时间>/` | 租户备份 | root:root 0600 |
@@ -182,6 +182,7 @@
 | `port` | 主端口 |
 | `status` | `creating` / `running` / `stopped` / `error` / `deleting` / `trashed` |
 | `version` | 最近一次健康检查报告的 Clawbench 版本 |
+| `version_target` | 这个实例的 systemd 单元指向的版本；升级就是改它再重启 |
 | `cpu_quota` | systemd `CPUQuota`，例如 `200%` |
 | `memory_max` | systemd `MemoryMax`，例如 `4G` |
 | `tasks_max` | systemd `TasksMax`，例如 `512` |
@@ -452,15 +453,24 @@ bob,李四,产品部
 - 释放端口。
 - 删除租户记录（或保留一条已删除标记，视审计需要）。
 
-### 7.10 升级 / 回滚
+### 7.10 升级
 
 版本存放：
 
 ```
 /opt/clawbench-fleet/versions/1.2.3/clawbench
 /opt/clawbench-fleet/versions/1.2.4/clawbench
-/opt/clawbench-fleet/current -> versions/1.2.4
+/opt/clawbench-fleet/current -> versions/1.2.4   # 最新安装的版本（新实例的默认版本；旧记录的兜底）
 ```
+
+- 多个版本可以同时存在。每个实例的 systemd 单元直接写死自己用的那一版：
+  `ExecStart=/opt/clawbench-fleet/versions/<版本>/clawbench ...`
+- 实例表里记着它当前指向的版本（`version_target`），和健康检查报回来的 `version` 分开存。
+- 新建实例直接把 `version_target` 设为最新安装的版本，单元里写的是具体版本目录；`current` 软链只给没有 `version_target` 的旧记录兜底（平台启动对账时会把这类旧单元改写到自己记录的版本）。升级任何一个实例都不改这条软链。
+- `version_target` 存的是版本目录名（不带 `v` 前缀）；健康检查报回来的 `v0.143.0` 与 `0.143.0` 视为同一版，写单元前会归一化。
+- 所以升级是**逐实例**的事：新旧版本可以同时在跑，一个实例升失败不影响其他实例，也不会影响它自己已装的旧版本。
+
+版本清理：只留最近 5 个版本，**任何实例正在用的版本都不删**（即使排在前 5 之外）。旧版本在磁盘上还在，就能在租户页把某个实例选回旧版本。
 
 获取新版本（两条路，结果完全一样）：
 
@@ -483,36 +493,36 @@ bob,李四,产品部
 
 试点：
 
-1. 管理员选一个试点租户（默认选第一个运行中的）。
-2. 把 `current` 切到新版本。
+1. 管理员在已安装版本列表里对某个版本点「试点」，并选一个运行中的试点租户（默认第一个运行中的）。
+2. 把这个实例的单元改成指向新版本（`version_target` 更新），`daemon-reload`。
 3. 重启试点租户，最多等 60 秒健康检查，并要求 `/api/health` 返回的版本等于新版本。
-4. 失败：把 `current` 切回旧版本，重启试点，标记升级失败。
+4. 失败：实例标 `error` 并写明原因，**停在新版本上，不回退**；旧版本还在磁盘上，需要时在租户页手动选回旧版本再升一次。
 
 批量：
 
 1. 试点通过后，管理员确认批量。
-2. 逐个重启租户（最多 4 个并发），每个都做健康检查和版本校验。
-3. 任一失败：立即停止后续，把 `current` 切回旧版本，把所有已经升级的租户重启回旧版本。
-4. 全部成功：记录每个租户的新版本。
+2. 把所有运行中的实例逐个升级（最多 4 个并发），每个都改单元 + 重启 + 健康检查和版本校验。
+3. 某个实例失败：只把这个实例标 `error` 并记录原因，**不回退、也不影响其他实例**，其余实例照常升完。
+4. 任务结束：成功的记新版本，失败的列在任务明细里（哪个实例、什么原因）。
+
+单个实例升级（租户详情页）：
+
+- 租户详情页的「升级」按钮，弹窗选版本（默认最新安装的，也可以选旧版本），确认后只重启这一个实例。
+- 流程和试点一致：改单元 → 重启 → 健康检查 + 版本校验。
+- 失败标 `error` 显示原因，不回退。
 
 自动升级（设置页开关）：
 
-- 设置页的「自动升级」打开后，定时检查到新版本会自己走上面同一套流程：下载版本 → 试点一个运行中的实例 → 通过后批量升级其余实例 → 任一步失败就回退。
+- 设置页的「自动升级」打开后，定时检查到新版本会自己走上面同一套流程：下载版本 → 试点一个运行中的实例 → 通过后批量升级其余实例。失败只报错，不回退。
 - 试点固定用最早创建的那个运行中实例，可重复、好观察。
-- 失败过一次的版本会被记下来，不再自动重试；手动在升级中心处理即可。成功升级过的版本同样记录在案，所以管理员手工回滚之后，定时任务不会把新版又推回去。
+- 失败过一次的版本会被记下来，不再自动重试；手动在升级中心处理即可。成功升级过的版本同样记录在案，所以管理员把某个实例换回旧版本之后，定时任务不会把它又推回新版。
 - 整个自动流程在一把升级锁里跑完，试点和批量之间不会插进别的升级。
 - 所有运行中的实例都已经在最新版本上时直接跳过，不重启任何人。
-- 审计里记一条 `upgrade.auto`，试点和批量各自仍有 `upgrade.pilot` / `upgrade.apply` 记录。
-
-回滚：
-
-- 管理员可以在升级中心点“回滚到上一版”。
-- 把 `current` 切到上一版，批量重启所有租户。
-- 回滚同样逐個健康检查，失败则停止并报告。
+- 审计里记一条 `upgrade.auto`，试点和批量各自仍有 `upgrade.pilot` / `upgrade.apply` 记录；租户详情页的单实例升级记 `upgrade.tenant`。
 
 注意：
 
-- 正在运行的进程不会因为软链变化而自动换版本；只有重启才会加载新版本。
+- 平台没有回滚功能：升级失败就停在失败、标出来，由管理员决定下一步（旧版本还在，可以在租户页手动选回）。
 - 升级期间员工会短暂断线（重启实例），页面要提前提示。
 - Clawbench 有客户端/服务端版本兼容检查，升级服务端后旧客户端可能被拦；升级前要提示管理员。
 
@@ -611,7 +621,7 @@ Group=<username>
 WorkingDirectory=/home/<username>
 Environment=HOME=/home/<username>
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
-ExecStart=/opt/clawbench-fleet/current/clawbench --port <port> --data-dir /home/<username>/.clawbench
+ExecStart=/opt/clawbench-fleet/versions/<版本>/clawbench --port <port> --data-dir /home/<username>/.clawbench
 Restart=always
 RestartSec=3
 TimeoutStopSec=30
@@ -630,7 +640,7 @@ WantedBy=multi-user.target
 - `NoNewPrivileges=true` 只在租户没开「允许提权」时写入。打开提权会去掉这一行并重启实例，账号自己的 sudo 权限才能用。
 - 这一行会让实例里的 `ping` 用不了：ping 靠文件上的 `cap_net_raw` 特殊权限，被内核忽略后打不开 ICMP 套接字。平台启动时会把系统的 `net.ipv4.ping_group_range` 写成 `0 2147483647`（普通账号可以直接发 ICMP），并落一个 `/etc/sysctl.d/60-clawbench-fleet-ping.conf` 让重启后仍然有效，这样不用为了 ping 去关掉 `NoNewPrivileges=true`。
 
-- 不传 `--managed`，员工可以在实例里自己重启；systemd 的 `Restart=always` 会把它重新拉起来。实例内升级会因为程序目录不可写而直接报错，版本升级统一走平台的升级中心。
+- 不传 `--managed`，员工可以在实例里自己重启；systemd 的 `Restart=always` 会把它重新拉起来。实例内升级会因为程序目录不可写而直接报错，版本升级统一走平台的升级中心或租户详情页。
 - `--port` 覆盖配置文件里的端口，员工改配置也改不了对外端口。
 - 不设置 `PrivateTmp`、`ProtectHome` 等会影响终端和工具运行的选项。
 - 资源限制用 systemd 的 cgroup 能力；需要 cgroup v2（Ubuntu 22.04+/Debian 12+ 默认满足）。
@@ -644,10 +654,10 @@ WantedBy=multi-user.target
 | 登录 | 管理员登录 | 账号、密码、失败提示 |
 | 总览 | 一眼看全局 | 机器 CPU/内存/磁盘、状态计数、异常列表、最近操作 |
 | 租户列表 | 日常主页面 | 搜索、状态筛选、分页、批量选择、批量启停/重启、扫描并纳管已有实例 |
-| 租户详情 | 单个租户的全部操作 | 地址/端口/版本/状态、启动/停止/重启、重置密码、配额修改、日志、备份列表、操作记录 |
+| 租户详情 | 单个租户的全部操作 | 地址/端口/版本/状态、启动/停止/重启、重置密码、升级到这个实例的指定版本、配额修改、日志、备份列表、操作记录 |
 | 新建租户 | 单个建号 | 登录名、显示名、备注、配额；成功后弹窗显示地址和初始密码 |
 | 批量导入 | CSV 导入 | 上传、预览（可导入/有问题）、开始导入、进度、下载成功/失败清单 |
-| 升级中心 | 版本管理 | 当前版本、从 npm 安装、离线上传、已安装版本、试点、批量升级、回滚、任务进度；另有「升级平台自身」区块 |
+| 升级中心 | 版本管理 | 最新版本、从 npm 安装、离线上传、已安装版本、试点、批量升级、任务进度；另有「升级平台自身」区块 |
 | 回收站 | 误删恢复 | 已删除租户、占用大小、剩余天数、恢复、强制删除 |
 | 审计日志 | 追责 | 时间、操作人、动作、对象、结果、IP；按条件筛选 |
 | 设置 | 平台配置 | 左侧二级菜单分 6 组：资源与配额、备份与保留、自动升级、对外访问、统一配置（前 4 组走 `PATCH /api/settings` 只提交本组字段，统一配置走 `PUT /api/settings/tenant-config`，各自有自己的保存按钮）、节点接入（开关类，点完立即生效，没有保存按钮）；有未保存改动的组在菜单上挂圆点，刷新/关页会提示。平台信息搬到升级中心，改管理员密码搬到侧边栏账号区 |
@@ -656,7 +666,7 @@ WantedBy=multi-user.target
 
 - 沿用 Clawbench 的配色、间距和圆角，不引入重型 UI 框架。
 - 第一版只做中文，文案集中管理，方便以后加英文。
-- 所有危险操作（删除、回滚、恢复）都要二次确认，并要求输入登录名或版本号。
+- 所有危险操作（删除、恢复）都要二次确认，并要求输入登录名或版本号。
 
 ---
 
@@ -738,13 +748,13 @@ WantedBy=multi-user.target
 
 | 方法 | 路径 | 说明 |
 |---|---|---|
-| GET | `/api/upgrades` | 当前版本、已上传版本、最近任务 |
+| GET | `/api/upgrades` | 最新版本、已上传版本、最近任务 |
 | GET | `/api/upgrades/npm` | npm 上可用的版本，标出本机已安装的，并返回实际生效的源 |
 | POST | `/api/upgrades/npm/{version}/install` | 从 npm 下载并安装到本机 |
 | POST | `/api/upgrades/upload` | 上传二进制（multipart，离线兜底） |
 | POST | `/api/upgrades/{version}/pilot` | 试点，body：`{tenant_id}` |
 | POST | `/api/upgrades/{version}/apply` | 批量升级 |
-| POST | `/api/upgrades/rollback` | 回滚到上一版 |
+| POST | `/api/tenants/{id}/upgrade` | 升级单个实例，body：`{version}`；不传用最新安装版本 |
 | GET | `/api/upgrades/self` | 平台自身版本、程序路径、是否支持自升级 |
 | POST | `/api/upgrades/self` | 上传平台二进制（multipart），替换并重启平台服务 |
 | POST | `/api/upgrades/self/adopt` | 把手工启动（nohup）的平台写进 systemd、设成开机自启、停掉旧进程并重启；要求配置文件在 `/etc/clawbench-fleet/config.yaml` |
@@ -780,6 +790,7 @@ CREATE TABLE tenants (
   port            INTEGER NOT NULL UNIQUE,
   status          TEXT NOT NULL,
   version         TEXT NOT NULL DEFAULT '',
+  version_target  TEXT NOT NULL DEFAULT '',  -- 单元 ExecStart 指向的版本
   cpu_quota       TEXT NOT NULL DEFAULT '',
   memory_max      TEXT NOT NULL DEFAULT '',
   tasks_max       INTEGER NOT NULL DEFAULT 0,
@@ -878,7 +889,7 @@ CREATE TABLE versions (
   sha256      TEXT NOT NULL,
   size_bytes  INTEGER NOT NULL,
   uploaded_at TEXT NOT NULL,
-  status      TEXT NOT NULL  -- installed / current / previous
+  status      TEXT NOT NULL  -- installed / current（current = 最新安装版本，新建实例默认用）
 );
 
 CREATE TABLE jobs (
@@ -1017,8 +1028,8 @@ tls:
 | 备份磁盘不足 | 暂停当天备份，警告；不删旧备份 |
 | 恢复时备份损坏 | 拒绝恢复，不动当前数据 |
 | 升级包不是可执行文件 | 上传阶段拒绝 |
-| 升级试点失败 | 切回旧版本，重启试点，标记失败 |
-| 批量升级中途失败 | 停止后续，回滚已升级的，报告失败项 |
+| 升级试点失败 | 该实例停在新版本上，标 `error`，写明原因；不回退，旧版本仍可手动选回 |
+| 批量升级中途失败 | 失败的实例标 `error` 并记录原因，其余继续升完，不回退任何实例 |
 | 删除时服务停不下来 | 先 `systemctl stop`，超时后强制 `kill` 进程组，再继续 |
 | 删除时家目录移不走 | 中止删除，保持原状，报错 |
 | 同一租户并发操作 | 每租户一把锁，后到的返回 409 |
@@ -1085,7 +1096,7 @@ tls:
   - CSV 解析、预览、冲突检测。
   - 备份保留策略、恢复校验。
   - 审计写入与脱敏。
-  - 升级状态机、失败回滚。
+  - 升级状态机、失败不回退。
 - 用临时 SQLite 测数据层。
 
 ### 16.2 集成测试
@@ -1109,8 +1120,8 @@ tls:
 - [ ] CSV 导入 50 条，成功的能登录，失败的清单可下载。
 - [ ] 删除租户后家目录进回收站，30 天内能恢复。
 - [ ] 备份后删除数据库，能从备份恢复。
-- [ ] 升级试点失败能自动回滚。
-- [ ] 批量升级中途失败能停止并回滚。
+- [ ] 升级试点失败只标错、不回退；旧版本仍在，可手动选回。
+- [ ] 批量升级中途失败，失败的实例显示原因，其余照常升完。
 - [ ] 审计能看到所有写操作，且没有密码/密钥。
 - [ ] 开了 SSH 的租户能用网页同一个密码 SSH 登录，关掉的不能；默认所有租户都不能 sudo，打开「允许提权」的那个账号恢复原本的 sudo 权限。
 
@@ -1146,9 +1157,9 @@ tls:
 ### M4：版本升级
 
 - 上传二进制、版本列表。
-- 试点、批量升级、回滚。
+- 试点、批量升级、单个实例升级。
 - 任务进度页面。
-- 验收：坏版本能在试点阶段被拦住，已升级的能回滚。
+- 验收：坏版本能在试点阶段被拦住，失败的实例标错并展示原因。
 
 ### M5：打磨
 

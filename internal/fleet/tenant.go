@@ -220,6 +220,9 @@ func (s *Service) CreateTenantAsync(ctx context.Context, in CreateTenantInput, a
 		Notes:       strings.TrimSpace(in.Notes),
 		SSHEnabled:  s.sshAllowed(st.SSHEnabled, in.SSHEnabled),
 		DiskQuotaGB: quota,
+		// New instances start on the newest installed version. When nothing is
+		// installed yet the unit falls back to the shared "current" symlink.
+		VersionTarget: s.newestInstalledVersion(),
 	}
 	if err := s.Store.CreateTenant(t); err != nil {
 		_ = s.Store.ReleasePorts(0)

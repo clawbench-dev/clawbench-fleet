@@ -8,46 +8,31 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"clawbench-fleet/internal/domain"
 )
 
-// A failed SetCurrentVersion inside prepareUpgrade must not leave an orphaned
-// pending job behind.
-func TestPrepareUpgradeMarksJobFailedWhenSymlinkSwitchFails(t *testing.T) {
+// A failed write of the version directory must leave no orphaned pending job
+// and must not mark the tenant as moved.
+func TestPrepareUpgradeDoesNotCreateJobForUnknownVersion(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
-	createRunning(t, svc, "alice")
+	tenant := createRunning(t, svc, "alice")
 	if _, err := svc.InstallFromNpm(ctx, "0.1.0", AuditContext{}); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := svc.InstallFromNpm(ctx, "0.2.0", AuditContext{}); err != nil {
-		t.Fatal(err)
-	}
-	link := svc.Cfg.CurrentLink()
-	// Make the symlink's parent a regular file so MkdirAll fails.
-	if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.RemoveAll(filepath.Dir(link)); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Dir(link), []byte("not a dir"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	job, _, err := svc.prepareUpgrade("0.2.0", AuditContext{})
-	if err == nil {
-		t.Fatal("prepareUpgrade must fail when the symlink cannot be written")
-	}
-	if job != nil {
-		t.Fatalf("unexpected job: %+v", job)
+	job, _, err := svc.prepareUpgrade("9.9.9", AuditContext{})
+	if err == nil || job != nil {
+		t.Fatalf("unknown version: job=%+v err=%v", job, err)
 	}
 	recent, err := svc.ListRecentJobs(5)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(recent) != 1 || recent[0].Status != domain.JobFailed {
-		t.Fatalf("recent jobs = %+v", recent)
+	if len(recent) != 0 {
+		t.Fatalf("recent jobs = %+v, want none", recent)
+	}
+	fresh, _ := svc.GetTenant(tenant.ID)
+	if fresh.VersionTarget == "9.9.9" {
+		t.Fatalf("tenant must not be moved to an unknown version: %+v", fresh)
 	}
 }
 

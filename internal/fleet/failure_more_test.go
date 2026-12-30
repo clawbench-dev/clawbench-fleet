@@ -335,7 +335,7 @@ func TestUpgradeFailurePaths(t *testing.T) {
 			t.Fatal("pilot while another upgrade runs must fail")
 		}
 	})
-	t.Run("pilot restart rollback", func(t *testing.T) {
+	t.Run("pilot restart failure leaves tenant errored", func(t *testing.T) {
 		svc := newService(t)
 		tenant := createRunning(t, svc, "alice")
 		for _, v := range []string{"0.1.0", "0.2.0"} {
@@ -347,11 +347,12 @@ func TestUpgradeFailurePaths(t *testing.T) {
 		if _, err := svc.Pilot(ctx, "0.2.0", tenant.ID, AuditContext{}); err == nil {
 			t.Fatal("pilot restart should fail")
 		}
-		if cur, _ := svc.CurrentVersion(); cur.Version != "0.1.0" {
-			t.Fatalf("rollback should restore 0.1.0, got %+v", cur)
+		fresh, _ := svc.GetTenant(tenant.ID)
+		if fresh.Status != domain.StatusError || fresh.VersionTarget != "0.2.0" {
+			t.Fatalf("tenant after failed pilot = %+v", fresh)
 		}
 	})
-	t.Run("pilot health rollback", func(t *testing.T) {
+	t.Run("pilot health failure leaves tenant errored", func(t *testing.T) {
 		svc := newService(t)
 		tenant := createRunning(t, svc, "alice")
 		for _, v := range []string{"0.1.0", "0.2.0"} {
@@ -364,8 +365,9 @@ func TestUpgradeFailurePaths(t *testing.T) {
 		if _, err := svc.Pilot(ctx, "0.2.0", tenant.ID, AuditContext{}); err == nil {
 			t.Fatal("pilot health should fail")
 		}
-		if cur, _ := svc.CurrentVersion(); cur.Version != "0.1.0" {
-			t.Fatalf("rollback should restore 0.1.0, got %+v", cur)
+		fresh, _ := svc.GetTenant(tenant.ID)
+		if fresh.Status != domain.StatusError || fresh.VersionTarget != "0.2.0" {
+			t.Fatalf("tenant after failed pilot = %+v", fresh)
 		}
 	})
 	t.Run("apply busy", func(t *testing.T) {
@@ -387,23 +389,18 @@ func TestUpgradeFailurePaths(t *testing.T) {
 			t.Fatal("apply on a closed store must fail")
 		}
 	})
-	t.Run("rollback busy", func(t *testing.T) {
+	t.Run("single tenant upgrade busy", func(t *testing.T) {
 		svc := newService(t)
+		tenant := createRunning(t, svc, "alice")
+		if _, err := svc.InstallFromNpm(ctx, "0.1.0", AuditContext{}); err != nil {
+			t.Fatal(err)
+		}
 		if err := svc.beginUpgrade(); err != nil {
 			t.Fatal(err)
 		}
 		defer svc.endUpgrade()
-		if _, err := svc.Rollback(ctx, AuditContext{}); err == nil {
-			t.Fatal("rollback while another upgrade runs must fail")
-		}
-	})
-	t.Run("rollback store error", func(t *testing.T) {
-		svc := newService(t)
-		if err := svc.Store.Close(); err != nil {
-			t.Fatal(err)
-		}
-		if _, err := svc.Rollback(ctx, AuditContext{}); err == nil {
-			t.Fatal("rollback on a closed store must fail")
+		if _, err := svc.UpgradeTenant(ctx, tenant.ID, "0.1.0", AuditContext{}); err == nil {
+			t.Fatal("single tenant upgrade while another upgrade runs must fail")
 		}
 	})
 	t.Run("restart for version", func(t *testing.T) {
@@ -444,7 +441,7 @@ func TestUpgradeFailurePaths(t *testing.T) {
 			t.Fatal(err)
 		}
 		svc.Sys = hookSystem{restartErr: errSimulated}.with(svc.Sys)
-		svc.runUpgrade(context.Background(), job.ID, "0.2.0", "0.1.0", []domain.Tenant{*tenant}, []int64{item}, AuditContext{Actor: "tester"}, "upgrade.apply")
+		svc.runUpgrade(context.Background(), job.ID, "0.2.0", []domain.Tenant{*tenant}, []int64{item}, AuditContext{Actor: "tester"}, "upgrade.apply")
 		got, err := svc.Job(job.ID)
 		if err != nil || got.Status != domain.JobFailed {
 			t.Fatalf("job = %+v %v", got, err)

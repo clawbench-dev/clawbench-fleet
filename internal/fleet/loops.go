@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"strings"
 	"time"
 
 	"clawbench-fleet/internal/domain"
@@ -415,6 +416,11 @@ func (s *Service) cleanupArtifacts() {
 // deletes anything: mismatches are surfaced as errors or orphans for the admin
 // to resolve.
 func (s *Service) Reconcile(ctx context.Context) {
+	// The "current" marker (and symlink) may be stale on a database from an
+	// older build that moved it only on install/pilot/rollback. Point it at
+	// the newest installed version again so new instances and the upgrade
+	// page agree on what "latest" is.
+	_ = s.syncNewestCurrent()
 	units, err := s.Sys.ListUnits(ctx)
 	if err != nil {
 		return
@@ -446,6 +452,10 @@ func (s *Service) Reconcile(ctx context.Context) {
 			s.checkTenantHealth(ctx, t)
 		}
 	}
+	// Older units still name the shared "current" symlink. Rewrite them to the
+	// version the row already points at so a later restart cannot silently
+	// swap the instance to whatever the symlink happens to target.
+	s.rewriteLegacyUnits(ctx, tenants)
 	var orphans []string
 	for _, u := range units {
 		if !known[u] {
@@ -455,6 +465,51 @@ func (s *Service) Reconcile(ctx context.Context) {
 	s.orphansMu.Lock()
 	s.orphans = orphans
 	s.orphansMu.Unlock()
+}
+
+// rewriteLegacyUnits pins instances whose unit still runs the shared "current"
+// symlink to a version directory. A row with a version_target is pinned to it;
+// a row without one (created before any version was installed) is pinned to
+// the version it reports, falling back to the newest installed one, which is
+// what the symlink already points at. Units that already name a version
+// directory are left alone.
+func (s *Service) rewriteLegacyUnits(ctx context.Context, tenants []domain.Tenant) {
+	changed := false
+	for i := range tenants {
+		t := &tenants[i]
+		if t.Status == domain.StatusTrashed {
+			continue
+		}
+		content, err := s.Sys.ReadUnit(ctx, t.UnitName)
+		if err != nil || content == "" || !strings.Contains(content, "/current/clawbench") {
+			continue
+		}
+		target := t.VersionTarget
+		if target == "" {
+			target = firstNonEmpty(s.resolveVersionTarget(t.Version), s.newestInstalledVersion())
+			if target == "" {
+				continue
+			}
+			t.VersionTarget = target
+			if updateErr := s.Store.UpdateTenant(t); updateErr != nil {
+				log.Printf("记录实例 %s 的版本失败：%v", t.Username, updateErr)
+				continue
+			}
+		}
+		if _, getErr := s.Store.GetVersion(target); getErr != nil {
+			continue
+		}
+		if writeErr := s.writeUnit(ctx, t); writeErr != nil {
+			log.Printf("改写实例 %s 的单元版本失败：%v", t.Username, writeErr)
+			continue
+		}
+		changed = true
+	}
+	if changed {
+		if err := s.reloadUnits(ctx); err != nil {
+			log.Printf("改写旧单元后重载 systemd 失败：%v", err)
+		}
+	}
 }
 
 // ListRecentJobs is used by the overview page.

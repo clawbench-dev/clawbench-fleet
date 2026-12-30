@@ -37,6 +37,7 @@ type fakeUnit struct {
 	content   string
 	port      int
 	username  string
+	version   string
 	enabled   bool
 	server    *http.Server
 	startedAt time.Time
@@ -48,6 +49,7 @@ var (
 	fakeUserRe    = regexp.MustCompile(`(?m)^User=(\S+)`)
 	fakeClosedRe  = regexp.MustCompile(`(?m)^#\s*clawbench-fake: closed\s*$`)
 	fakeVersionRe = regexp.MustCompile(`echo\s+([^\s;]+)`)
+	fakePathRe    = regexp.MustCompile(`(?m)^ExecStart=(\S+)`)
 )
 
 func NewFake(baseDir, installDir string) *Fake {
@@ -89,7 +91,7 @@ func (f *Fake) loadUnits() {
 		if m := fakeUserRe.FindStringSubmatch(content); len(m) == 2 {
 			username = m[1]
 		}
-		f.units[entry.Name()] = &fakeUnit{content: content, port: port, username: username, enabled: true}
+		f.units[entry.Name()] = &fakeUnit{content: content, port: port, username: username, version: fakeUnitVersion(content), enabled: true}
 		_ = f.Start(context.Background(), entry.Name())
 	}
 }
@@ -334,6 +336,7 @@ func (f *Fake) WriteUnit(ctx context.Context, unit, content string) error {
 	u.content = content
 	u.port = port
 	u.username = username
+	u.version = fakeUnitVersion(content)
 	f.mu.Unlock()
 	return os.WriteFile(filepath.Join(f.BaseDir, "units", unit), []byte(content), 0o644)
 }
@@ -385,7 +388,10 @@ func (f *Fake) Start(ctx context.Context, unit string) error {
 	}
 	port := u.port
 	username := u.username
-	version := f.currentVersion()
+	version := u.version
+	if version == "" {
+		version = f.currentVersion()
+	}
 	// A unit that must not come up (server closed, health never passes) is
 	// marked with a comment line in its file, the way a broken unit would be
 	// marked by configuration.
@@ -408,7 +414,7 @@ func (f *Fake) Start(ctx context.Context, unit string) error {
 		w.Header().Set("Content-Type", "application/json")
 		_ = json.NewEncoder(w).Encode(map[string]any{
 			"app":      "clawbench",
-			"version":  f.currentVersion(),
+			"version":  version,
 			"protocol": 1,
 			"pid":      os.Getpid(),
 		})
@@ -532,6 +538,24 @@ func (f *Fake) ListUnits(ctx context.Context) ([]string, error) {
 		out = append(out, unit)
 	}
 	return out, nil
+}
+
+// fakeUnitVersion reads the version out of the unit's ExecStart path, the way
+// a real unit names its own version directory. Units that still point at the
+// shared "current" symlink report whatever that symlink points at.
+func fakeUnitVersion(content string) string {
+	m := fakePathRe.FindStringSubmatch(content)
+	if len(m) != 2 {
+		return ""
+	}
+	dir := filepath.Dir(m[1])
+	// Only ".../versions/<版本>/clawbench" names a version. Anything else
+	// (a plain path, the shared "current" symlink) reports "" so Start falls
+	// back to the symlink target.
+	if filepath.Base(filepath.Dir(dir)) != "versions" {
+		return ""
+	}
+	return filepath.Base(dir)
 }
 
 func (f *Fake) currentVersion() string {

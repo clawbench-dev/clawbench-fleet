@@ -23,6 +23,7 @@ export interface Tenant {
   port: number
   status: TenantStatus | string
   version: string
+  version_target: string
   cpu_quota: string
   memory_max: string
   tasks_max: number

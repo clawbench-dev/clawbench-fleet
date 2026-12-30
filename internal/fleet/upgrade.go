@@ -16,7 +16,6 @@ import (
 	"time"
 
 	"clawbench-fleet/internal/domain"
-	"clawbench-fleet/internal/store"
 )
 
 func (s *Service) ListVersions() ([]domain.Version, error) {
@@ -64,8 +63,8 @@ func (s *Service) UploadVersion(ctx context.Context, filename string, r io.Reade
 	return s.installUploaded(tmpName, version, ac)
 }
 
-// installUploaded moves the validated upload into the versions directory,
-// records it and makes it current when it is the first version.
+// installUploaded moves the validated upload into the versions directory and
+// records it; the newest installed version becomes "current".
 func (s *Service) installUploaded(tmpName, version string, ac AuditContext) (*domain.Version, error) {
 	installUploadMu.Lock()
 	defer installUploadMu.Unlock()
@@ -98,12 +97,10 @@ func (s *Service) installUploaded(tmpName, version string, ac AuditContext) (*do
 	if err := s.Store.CreateVersion(v); err != nil {
 		return nil, err
 	}
-	// The first upload becomes current automatically, otherwise nothing can
-	// start.
-	if _, err := s.Store.CurrentVersion(); errors.Is(err, store.ErrNotFound) {
-		if err := s.SetCurrentVersion(version); err != nil {
-			return nil, err
-		}
+	if err := s.syncNewestCurrent(); err != nil {
+		return nil, err
+	}
+	if cur, err := s.Store.CurrentVersion(); err == nil && cur.Version == version {
 		v.Status = "current"
 	}
 	s.pruneVersions()
@@ -163,6 +160,43 @@ func hashFile(path string) (string, error) {
 // fails.
 var installUploadMu sync.Mutex
 
+// syncNewestCurrent points the "current" marker (and the shared symlink) at
+// the newest installed version. That is what new instances default to; no
+// tenant already running is touched.
+func (s *Service) syncNewestCurrent() error {
+	newest := s.newestInstalledVersion()
+	if newest == "" {
+		return nil
+	}
+	if cur, err := s.Store.CurrentVersion(); err == nil && cur.Version == newest {
+		return nil
+	}
+	return s.SetCurrentVersion(newest)
+}
+
+// resolveVersionTarget maps a version an instance reported ("v0.143.0") to
+// the name of the installed version directory ("0.143.0"). Empty when that
+// version is not in the library.
+func (s *Service) resolveVersionTarget(reported string) string {
+	want := normalizeVersion(reported)
+	if want == "" {
+		return ""
+	}
+	if _, err := s.Store.GetVersion(want); err == nil {
+		return want
+	}
+	versions, err := s.Store.ListVersions()
+	if err != nil {
+		return ""
+	}
+	for _, v := range versions {
+		if normalizeVersion(v.Version) == want {
+			return v.Version
+		}
+	}
+	return ""
+}
+
 func (s *Service) SetCurrentVersion(version string) error {
 	versionSwitchMu.RLock()
 	defer versionSwitchMu.RUnlock()
@@ -192,26 +226,24 @@ func (s *Service) setCurrentSymlink(version string) error {
 	return nil
 }
 
-// Pilot restarts one tenant on a new version and rolls the symlink back if it
-// does not come up. Nothing else is touched.
-func (s *Service) Pilot(ctx context.Context, version string, tenantID int64, ac AuditContext) (*domain.Tenant, error) {
-	if err := s.beginUpgrade(); err != nil {
-		return nil, err
+// upgradeTenantLocked points one tenant's unit at a version, restarts it and
+// waits for the health check to report that version. A failure marks the
+// tenant as errored and leaves it on the new version: there is no rollback.
+// pilot selects the audit action and the wording (pilot vs single tenant).
+func (s *Service) upgradeTenantLocked(ctx context.Context, version string, tenantID int64, pilot bool, ac AuditContext) (*domain.Tenant, error) {
+	action, restartFail, healthFail := "upgrade.tenant", "升级重启失败", "升级后版本没有就绪"
+	if pilot {
+		action, restartFail, healthFail = "upgrade.pilot", "试点重启失败", "试点版本没有就绪"
 	}
-	defer s.endUpgrade()
-	return s.pilotLocked(ctx, version, tenantID, ac)
-}
-
-// pilotLocked is Pilot without taking the upgrade lock: the automatic rollout
-// holds it across the pilot and the batch that follows, so a manual upgrade
-// cannot slip in between the two steps.
-func (s *Service) pilotLocked(ctx context.Context, version string, tenantID int64, ac AuditContext) (*domain.Tenant, error) {
+	if _, err := s.Store.GetVersion(version); err != nil {
+		return nil, fmt.Errorf("版本 %s 不存在", version)
+	}
 	t, getErr := s.tenantByID(tenantID)
 	if getErr != nil {
 		return nil, getErr
 	}
-	if t.Status != domain.StatusRunning {
-		return nil, errors.New("试点租户必须处于运行中状态")
+	if msg := upgradeStatusProblem(t.Status, pilot); msg != "" {
+		return nil, errors.New(msg)
 	}
 	unlock := s.lockTenant(t.Username)
 	defer unlock()
@@ -219,25 +251,52 @@ func (s *Service) pilotLocked(ctx context.Context, version string, tenantID int6
 		return nil, err
 	}
 	defer s.release()
+	// Re-read the row now that we hold the tenant lock: the upgrade waits for
+	// a health check, and edits made while we queued (sudo, SSH, quota) or a
+	// delete must not be overwritten by the snapshot taken before the lock.
+	if fresh, err := s.Store.GetTenant(t.ID); err == nil {
+		t = fresh
+	}
+	if msg := upgradeStatusProblem(t.Status, pilot); msg != "" {
+		return nil, errors.New(msg)
+	}
 
-	old, _ := s.Store.CurrentVersion()
-	oldVersion := ""
-	if old != nil {
-		oldVersion = old.Version
+	// Hold the prune read lock from the version check until the unit and the
+	// row both point at it, so a concurrent prune cannot delete the build.
+	versionSwitchMu.RLock()
+	if _, err := s.Store.GetVersion(version); err != nil {
+		versionSwitchMu.RUnlock()
+		return nil, fmt.Errorf("版本 %s 不存在", version)
 	}
-	if oldVersion != version {
-		if err := s.SetCurrentVersion(version); err != nil {
-			return nil, err
-		}
+	oldTarget := t.VersionTarget
+	t.VersionTarget = version
+	if err := s.writeUnit(ctx, t); err != nil {
+		t.VersionTarget = oldTarget
+		versionSwitchMu.RUnlock()
+		return nil, fmt.Errorf("重写 systemd 单元失败：%w", err)
 	}
+	if err := s.reloadUnits(ctx); err != nil {
+		t.VersionTarget = oldTarget
+		_ = s.writeUnit(ctx, t)
+		_ = s.reloadUnits(ctx)
+		versionSwitchMu.RUnlock()
+		return nil, fmt.Errorf("systemd 重载失败：%w", err)
+	}
+	if err := s.Store.UpdateTenant(t); err != nil {
+		// Put the unit back so the disk and the row keep agreeing.
+		t.VersionTarget = oldTarget
+		_ = s.writeUnit(ctx, t)
+		_ = s.reloadUnits(ctx)
+		versionSwitchMu.RUnlock()
+		return nil, err
+	}
+	versionSwitchMu.RUnlock()
 	if err := s.Sys.Restart(ctx, t.UnitName); err != nil {
-		s.rollbackPilot(ctx, t, oldVersion, ac)
-		return nil, fmt.Errorf("试点重启失败：%w", err)
+		return t, s.failTenant(t, action, restartFail, err, ac)
 	}
 	info, err := s.waitHealthy(ctx, t.Port, version, 60*time.Second)
 	if err != nil {
-		s.rollbackPilot(ctx, t, oldVersion, ac)
-		return nil, fmt.Errorf("试点版本没有就绪：%w", err)
+		return t, s.failTenant(t, action, healthFail, err, ac)
 	}
 	t.Status = domain.StatusRunning
 	t.Version = info.Version
@@ -245,18 +304,52 @@ func (s *Service) pilotLocked(ctx context.Context, version string, tenantID int6
 	t.LastHealthAt = time.Now().Format(time.RFC3339)
 	t.LastError = ""
 	_ = s.Store.UpdateTenant(t)
-	s.Audit(ac, "upgrade.pilot", t, map[string]any{fieldVersion: version, "previous": oldVersion}, nil)
+	s.Audit(ac, action, t, map[string]any{fieldVersion: version, "previous": oldTarget}, nil)
 	return t, nil
 }
 
-func (s *Service) rollbackPilot(ctx context.Context, t *domain.Tenant, oldVersion string, ac AuditContext) {
-	if oldVersion == "" {
-		return
+// upgradeStatusProblem reports why a tenant cannot be moved to another
+// version, or "" when it can. A pilot only runs on a running instance; the
+// tenant page also accepts stopped and errored ones, so an instance left
+// errored by a failed upgrade can be moved back to an older version by hand.
+func upgradeStatusProblem(status string, pilot bool) string {
+	if pilot {
+		if status != domain.StatusRunning {
+			return "试点租户必须处于运行中状态"
+		}
+		return ""
 	}
-	_ = s.SetCurrentVersion(oldVersion)
-	_ = s.Sys.Restart(ctx, t.UnitName)
-	_, _ = s.waitHealthy(ctx, t.Port, oldVersion, 45*time.Second)
-	s.Audit(ac, "upgrade.pilot_rollback", t, map[string]any{fieldVersion: oldVersion}, nil)
+	switch status {
+	case domain.StatusCreating, domain.StatusDeleting, domain.StatusTrashed:
+		return "这个实例正在创建、删除或在回收站里，不能升级"
+	}
+	return ""
+}
+
+// Pilot restarts one tenant on a new version. On failure the tenant stays on
+// the new version, marked as errored.
+func (s *Service) Pilot(ctx context.Context, version string, tenantID int64, ac AuditContext) (*domain.Tenant, error) {
+	if err := s.beginUpgrade(); err != nil {
+		return nil, err
+	}
+	defer s.endUpgrade()
+	return s.upgradeTenantLocked(ctx, version, tenantID, true, ac)
+}
+
+// UpgradeTenant moves a single tenant onto a version from the tenant page.
+// An empty version means the newest installed one.
+func (s *Service) UpgradeTenant(ctx context.Context, id int64, version string, ac AuditContext) (*domain.Tenant, error) {
+	if version == "" {
+		version = s.newestInstalledVersion()
+		if version == "" {
+			return nil, errors.New("还没有安装任何版本")
+		}
+	}
+	if err := s.beginUpgrade(); err != nil {
+		return nil, err
+	}
+	defer s.endUpgrade()
+	return s.upgradeTenantLocked(ctx, version, id, false, ac)
 }
 
 func (s *Service) ApplyUpgrade(ctx context.Context, version string, ac AuditContext) (*domain.Job, error) {
@@ -284,25 +377,11 @@ func (s *Service) ApplyUpgrade(ctx context.Context, version string, ac AuditCont
 // prepareUpgrade creates the batch job for a version and returns the job
 // together with the function that runs it. It neither takes nor releases the
 // upgrade lock: the manual apply runs the job in the background, while the
-// automatic rollout pilots first and runs the job inline, keeping the lock
-// across both steps.
+// automatic rollout runs it inline, keeping the lock across pilot and batch.
 // On failure the job is marked failed so no orphaned pending job is left.
 func (s *Service) prepareUpgrade(version string, ac AuditContext) (*domain.Job, func(context.Context), error) {
 	if _, err := s.Store.GetVersion(version); err != nil {
 		return nil, nil, fmt.Errorf("版本 %s 不存在", version)
-	}
-	current, _ := s.Store.CurrentVersion()
-	oldVersion := ""
-	if current != nil {
-		if current.Version == version {
-			// Pilot already switched the symlink. Keep the previous version as
-			// the rollback target instead of overwriting it with itself.
-			if prev, err := s.Store.PreviousVersion(); err == nil {
-				oldVersion = prev.Version
-			}
-		} else {
-			oldVersion = current.Version
-		}
 	}
 	tenants, err := s.Store.ListTenantsByStatus(domain.StatusRunning)
 	if err != nil {
@@ -311,7 +390,7 @@ func (s *Service) prepareUpgrade(version string, ac AuditContext) (*domain.Job, 
 	if len(tenants) == 0 {
 		return nil, nil, errors.New("没有正在运行的租户可以升级")
 	}
-	payload, _ := json.Marshal(map[string]any{fieldVersion: version, "previous": oldVersion})
+	payload, _ := json.Marshal(map[string]any{fieldVersion: version})
 	job, err := s.Store.CreateJob("upgrade", string(payload), len(tenants))
 	if err != nil {
 		return nil, nil, err
@@ -320,22 +399,12 @@ func (s *Service) prepareUpgrade(version string, ac AuditContext) (*domain.Job, 
 	for i, t := range tenants {
 		itemIDs[i], _ = s.Store.AddJobItem(job.ID, t.ID, t.Username)
 	}
-	// The symlink has to point at the new version before anything restarts:
-	// the pilot already did this on the automatic path, so this is a no-op
-	// there and the only place it happens on the manual path.
-	if current == nil || current.Version != version {
-		if err := s.SetCurrentVersion(version); err != nil {
-			result, _ := json.Marshal(map[string]any{fieldError: err.Error()})
-			_ = s.Store.FinishJob(job.ID, domain.JobFailed, string(result))
-			return nil, nil, err
-		}
-	}
 	return job, func(ctx context.Context) {
-		s.runUpgrade(ctx, job.ID, version, oldVersion, tenants, itemIDs, ac, "upgrade.apply")
+		s.runUpgrade(ctx, job.ID, version, tenants, itemIDs, ac, "upgrade.apply")
 	}, nil
 }
 
-func (s *Service) runUpgrade(ctx context.Context, jobID int64, version, oldVersion string, tenants []domain.Tenant, itemIDs []int64, ac AuditContext, auditAction string) {
+func (s *Service) runUpgrade(ctx context.Context, jobID int64, version string, tenants []domain.Tenant, itemIDs []int64, ac AuditContext, auditAction string) {
 	_ = s.Store.MarkJobRunning(jobID)
 	var mu sync.Mutex
 	done, failed := 0, 0
@@ -370,12 +439,13 @@ func (s *Service) runUpgrade(ctx context.Context, jobID int64, version, oldVersi
 	wg.Wait()
 
 	if failed > 0 {
-		if oldVersion != "" {
-			s.rollbackFleet(ctx, oldVersion, tenants)
+		final := domain.JobPartial
+		if failed == len(tenants) {
+			final = domain.JobFailed
 		}
-		result, _ := json.Marshal(map[string]any{"failed": failed, "rolled_back_to": oldVersion})
-		_ = s.Store.FinishJob(jobID, domain.JobFailed, string(result))
-		s.Audit(ac, auditAction, nil, map[string]any{fieldVersion: version, "failed": failed, "rolled_back_to": oldVersion}, errors.New("批量升级失败，已回滚"))
+		result, _ := json.Marshal(map[string]any{"upgraded": len(tenants) - failed, "failed": failed, fieldVersion: version})
+		_ = s.Store.FinishJob(jobID, final, string(result))
+		s.Audit(ac, auditAction, nil, map[string]any{fieldVersion: version, "failed": failed}, errors.New("批量升级有失败项"))
 		return
 	}
 	result, _ := json.Marshal(map[string]any{"upgraded": len(tenants), fieldVersion: version})
@@ -383,20 +453,9 @@ func (s *Service) runUpgrade(ctx context.Context, jobID int64, version, oldVersi
 	s.Audit(ac, auditAction, nil, map[string]any{"version": version, "upgraded": len(tenants)}, nil)
 }
 
-// rollbackFleet puts the fleet back on oldVersion: the version marker first,
-// then every tenant restarted on it. All tenants are restarted, not only the
-// ones whose health check passed. A tenant that was restarted but did not
-// answer within the timeout is already running the new binary, and the health
-// loop will soon report it as such. Skipping it here leaves the fleet on the
-// new version while the version marker says old, so the upgrade page keeps
-// showing the old version.
-func (s *Service) rollbackFleet(ctx context.Context, oldVersion string, tenants []domain.Tenant) {
-	_ = s.SetCurrentVersion(oldVersion)
-	for _, t := range tenants {
-		_ = s.restartForVersion(ctx, t, oldVersion)
-	}
-}
-
+// restartForVersion points one tenant's unit at a version, restarts it and
+// checks that the instance reports that version. A failure marks the tenant as
+// errored and leaves it on the new version; nothing is rolled back.
 func (s *Service) restartForVersion(ctx context.Context, t domain.Tenant, version string) error {
 	unlock := s.lockTenant(t.Username)
 	defer unlock()
@@ -409,14 +468,44 @@ func (s *Service) restartForVersion(ctx context.Context, t domain.Tenant, versio
 	if fresh, err := s.Store.GetTenant(t.ID); err == nil {
 		t = *fresh
 	}
-	if err := s.Sys.Restart(ctx, t.UnitName); err != nil {
-		_ = s.failTenant(&t, "upgrade.restart", "升级重启失败", err, AuditContext{Actor: "system"})
+	// The tenant may have been deleted or moved to the trash while the batch
+	// was queued for it. Skip it instead of rewriting its unit and restarting.
+	switch t.Status {
+	case domain.StatusCreating, domain.StatusDeleting, domain.StatusTrashed:
+		return errors.New("实例状态已变化（正在创建、删除或已进回收站），已跳过")
+	}
+
+	versionSwitchMu.RLock()
+	if _, err := s.Store.GetVersion(version); err != nil {
+		versionSwitchMu.RUnlock()
+		return fmt.Errorf("版本 %s 不存在", version)
+	}
+	oldTarget := t.VersionTarget
+	t.VersionTarget = version
+	if err := s.writeUnit(ctx, &t); err != nil {
+		t.VersionTarget = oldTarget
+		versionSwitchMu.RUnlock()
+		return s.failTenant(&t, "upgrade.restart", "升级写单元失败", err, AuditContext{Actor: actorSystem})
+	}
+	if err := s.reloadUnits(ctx); err != nil {
+		// Put the old unit back so the disk and the row keep agreeing.
+		t.VersionTarget = oldTarget
+		_ = s.writeUnit(ctx, &t)
+		_ = s.reloadUnits(ctx)
+		versionSwitchMu.RUnlock()
+		return s.failTenant(&t, "upgrade.restart", "升级重载单元失败", err, AuditContext{Actor: actorSystem})
+	}
+	if err := s.Store.UpdateTenant(&t); err != nil {
+		versionSwitchMu.RUnlock()
 		return err
+	}
+	versionSwitchMu.RUnlock()
+	if err := s.Sys.Restart(ctx, t.UnitName); err != nil {
+		return s.failTenant(&t, "upgrade.restart", "升级重启失败", err, AuditContext{Actor: actorSystem})
 	}
 	info, err := s.waitHealthy(ctx, t.Port, version, 60*time.Second)
 	if err != nil {
-		_ = s.failTenant(&t, "upgrade.restart", "升级后健康检查失败", err, AuditContext{Actor: "system"})
-		return err
+		return s.failTenant(&t, "upgrade.restart", "升级后健康检查失败", err, AuditContext{Actor: actorSystem})
 	}
 	t.Status = domain.StatusRunning
 	t.Version = info.Version
@@ -425,54 +514,6 @@ func (s *Service) restartForVersion(ctx context.Context, t domain.Tenant, versio
 	t.LastError = ""
 	_ = s.Store.UpdateTenant(&t)
 	return nil
-}
-
-func (s *Service) Rollback(ctx context.Context, ac AuditContext) (*domain.Job, error) {
-	if err := s.beginUpgrade(); err != nil {
-		return nil, err
-	}
-	release := true
-	defer func() {
-		if release {
-			s.endUpgrade()
-		}
-	}()
-	previous, err := s.Store.PreviousVersion()
-	if err != nil {
-		return nil, errors.New("没有可回滚的上一版")
-	}
-	current, _ := s.Store.CurrentVersion()
-	currentVersion := ""
-	if current != nil {
-		currentVersion = current.Version
-	}
-	tenants, err := s.Store.ListTenantsByStatus(domain.StatusRunning)
-	if err != nil {
-		return nil, err
-	}
-	if len(tenants) == 0 {
-		return nil, errors.New("没有正在运行的租户可以回滚")
-	}
-	payload, _ := json.Marshal(map[string]any{"from": currentVersion, "to": previous.Version})
-	job, err := s.Store.CreateJob("rollback", string(payload), len(tenants))
-	if err != nil {
-		return nil, err
-	}
-	itemIDs := make([]int64, len(tenants))
-	for i, t := range tenants {
-		itemIDs[i], _ = s.Store.AddJobItem(job.ID, t.ID, t.Username)
-	}
-	if err := s.SetCurrentVersion(previous.Version); err != nil {
-		result, _ := json.Marshal(map[string]any{fieldError: err.Error()})
-		_ = s.Store.FinishJob(job.ID, domain.JobFailed, string(result))
-		return nil, err
-	}
-	go func() { //nolint:gosec // rollback must outlive the request that started it
-		defer s.endUpgrade()
-		s.runUpgrade(context.Background(), job.ID, previous.Version, currentVersion, tenants, itemIDs, ac, "upgrade.rollback")
-	}()
-	release = false
-	return job, nil
 }
 
 func (s *Service) Job(id int64) (*domain.Job, error) {

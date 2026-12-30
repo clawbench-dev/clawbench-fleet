@@ -3,6 +3,7 @@ import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import {
   AlertTriangle,
+  ArrowUpCircle,
   Download,
   LoaderCircle,
   FileText,
@@ -28,7 +29,7 @@ import LineChart from '../components/LineChart.vue'
 import StatusBadge from '../components/StatusBadge.vue'
 import type { Series } from '../components/LineChart.vue'
 import { toast } from '../stores/toast'
-import type { AuditEntry, Backup, MetricSample, SSHStatus, Tenant, UserProcess } from '../types'
+import type { AuditEntry, Backup, MetricSample, SSHStatus, Tenant, UserProcess, Version } from '../types'
 import { actionLabel, formatAgo, formatBytes, formatPercent, formatTime } from '../utils'
 
 const route = useRoute()
@@ -97,6 +98,12 @@ const usageLabels = computed(() =>
       : d.toLocaleDateString('zh-CN', { month: 'numeric', day: 'numeric' })
   }),
 )
+const upgradeOpen = ref(false)
+const upgradeBusy = ref(false)
+const upgradeError = ref('')
+const upgradeChoice = ref('')
+const upgradeVersions = ref<Version[]>([])
+
 const portOpen = ref(false)
 const portDraft = ref(0)
 const portError = ref('')
@@ -244,6 +251,8 @@ const busyLabel = computed(() => {
       return '正在恢复账号和数据，家目录大的话要等一会儿…'
     case 'account':
       return '正在更换所属用户，会停掉实例、搬数据再重新启动…'
+    case 'upgrade':
+      return '正在升级实例，会重启一次并等健康检查通过…'
     default:
       return '正在处理…'
   }
@@ -421,6 +430,62 @@ async function saveProfile() {
   } finally {
     busy.value = ''
     load(true)
+  }
+}
+
+async function openUpgrade() {
+  upgradeError.value = ''
+  upgradeChoice.value = ''
+  upgradeVersions.value = []
+  upgradeOpen.value = true
+  try {
+    const res = await api.get<{ versions: Version[]; current: Version | null }>('/upgrades')
+    const list = res.versions || []
+    // Newest installed first; default to the newest one.
+    list.sort((a, b) => compareVersionStrings(b.version, a.version))
+    upgradeVersions.value = list
+    upgradeChoice.value = list[0]?.version || res.current?.version || ''
+  } catch (e) {
+    upgradeError.value = errorMessage(e, '读取版本列表失败')
+  }
+}
+
+function compareVersionStrings(a: string, b: string): number {
+  const na = a.replace(/^v/, '')
+  const nb = b.replace(/^v/, '')
+  const as = na.split('.')
+  const bs = nb.split('.')
+  for (let i = 0; i < Math.max(as.length, bs.length); i++) {
+    const ai = Number(as[i] || 0)
+    const bi = Number(bs[i] || 0)
+    if (!Number.isNaN(ai) && !Number.isNaN(bi) && ai !== bi) return ai - bi
+  }
+  return na.localeCompare(nb)
+}
+
+async function doUpgrade() {
+  const version = upgradeChoice.value
+  if (!version) return
+  upgradeBusy.value = true
+  busy.value = 'upgrade'
+  upgradeError.value = ''
+  try {
+    const res = await api.post<{ tenant: Tenant; warning?: string }>(`/tenants/${id.value}/upgrade`, {
+      version,
+    })
+    tenant.value = res.tenant
+    upgradeOpen.value = false
+    if (res.warning) {
+      toast(res.warning, 'error')
+    } else {
+      toast(`已升级到 ${version}`, 'success')
+    }
+    load(true)
+  } catch (e) {
+    upgradeError.value = errorMessage(e, '升级失败')
+  } finally {
+    upgradeBusy.value = false
+    busy.value = ''
   }
 }
 
@@ -789,6 +854,10 @@ function download(backup: Backup) {
             <LoaderCircle v-if="busy === 'restart'" :size="15" class="spin" />
             <RotateCw v-else :size="15" /> 重启
           </button>
+          <button class="btn" type="button" :disabled="!!busy" @click="openUpgrade">
+            <LoaderCircle v-if="busy === 'upgrade'" :size="15" class="spin" />
+            <ArrowUpCircle v-else :size="15" /> 升级
+          </button>
           <button class="btn" type="button" :disabled="!!busy" @click="resetPassword">
             <LoaderCircle v-if="busy === 'reset'" :size="15" class="spin" />
             <KeyRound v-else :size="15" /> 重置密码
@@ -877,7 +946,13 @@ function download(backup: Backup) {
               </button>
             </span>
           </div>
-          <div class="detail-item"><span class="detail-label">版本</span><span class="detail-value mono">{{ tenant.version || '—' }}</span></div>
+          <div class="detail-item">
+            <span class="detail-label">版本</span>
+            <span class="detail-value mono">{{ tenant.version || '—' }}</span>
+            <span v-if="tenant.version_target && tenant.version_target !== tenant.version" class="detail-label" style="font-weight: 400">
+              单元已指向 {{ tenant.version_target }}，实例当前报告的是 {{ tenant.version || '—' }}
+            </span>
+          </div>
           <div class="detail-item"><span class="detail-label">UID / GID</span><span class="detail-value mono">{{ tenant.uid }} / {{ tenant.gid }}</span></div>
           <div class="detail-item"><span class="detail-label">创建时间</span><span class="detail-value">{{ formatTime(tenant.created_at) }}</span></div>
           <div class="detail-item" style="grid-column: span 2"><span class="detail-label">家目录</span><span class="detail-value mono">{{ tenant.home_dir }}</span></div>
@@ -1293,6 +1368,28 @@ function download(backup: Backup) {
     @cancel="sshDisableOpen = false"
     @confirm="setSSH(false)"
   />
+
+  <Modal v-if="upgradeOpen" title="升级这个实例" :closable="!upgradeBusy" @close="upgradeOpen = false">
+    <p class="muted small" style="margin-top: 0">
+      把 <span class="mono">{{ tenant?.username }}</span> 切到选定的版本并重启一次，只影响这一个实例。升级失败会标成出错并写明原因，不会自动回退；旧版本仍在，可以再选回来。
+    </p>
+    <div class="field">
+      <label>目标版本</label>
+      <select v-model="upgradeChoice" class="select mono" :disabled="!upgradeVersions.length || upgradeBusy">
+        <option v-for="v in upgradeVersions" :key="v.version" :value="v.version">
+          {{ v.version }}{{ v.status === 'current' ? '（最新）' : '' }}
+        </option>
+      </select>
+    </div>
+    <div v-if="upgradeError" class="small" style="color: var(--red); margin-top: 8px">{{ upgradeError }}</div>
+    <template #footer>
+      <button class="btn" type="button" :disabled="upgradeBusy" @click="upgradeOpen = false">取消</button>
+      <button class="btn btn-primary" type="button" :disabled="upgradeBusy || !upgradeChoice" @click="doUpgrade">
+        <LoaderCircle v-if="upgradeBusy" :size="14" class="spin" />
+        {{ upgradeBusy ? '正在升级…' : '确认升级' }}
+      </button>
+    </template>
+  </Modal>
 
   <Modal v-if="password" :title="passwordTitle" @close="password = ''">
     <CopyField label="新密码" :value="password" />

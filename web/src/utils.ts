@@ -88,8 +88,8 @@ export function actionLabel(action: string): string {
     'upgrade.upload': '上传版本',
     'upgrade.npm_install': '从 npm 安装版本',
     'upgrade.pilot': '试点升级',
+    'upgrade.tenant': '升级单个实例',
     'upgrade.apply': '批量升级',
-    'upgrade.rollback': '回滚版本',
     'upgrade.restart': '升级重启',
     'settings.update': '修改设置',
   }

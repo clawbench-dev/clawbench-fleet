@@ -9,9 +9,8 @@ import (
 )
 
 // versionLibraryKeep is how many of the newest installed versions stay on
-// disk. Each version is a full binary and only the current one (plus its
-// rollback target) is ever started, so keeping every download would just fill
-// the disk.
+// disk. Each version is a full binary, so keeping every download would just
+// fill the disk. A version any tenant still points at is never deleted.
 const versionLibraryKeep = 5
 
 // versionPruneMu serializes pruning: an upload and a scheduled npm install can
@@ -24,8 +23,9 @@ var versionPruneMu sync.Mutex
 var versionSwitchMu sync.RWMutex
 
 // pruneVersions deletes installed versions older than versionLibraryKeep. The
-// current version, the rollback target and whatever the current symlink points
-// at are never deleted, even when they fall outside that window.
+// newest version, whatever the current symlink points at, and every version a
+// tenant's unit points at are never deleted, even when they fall outside that
+// window.
 func (s *Service) pruneVersions() {
 	versionSwitchMu.Lock()
 	defer versionSwitchMu.Unlock()
@@ -65,17 +65,21 @@ func (s *Service) pruneVersions() {
 	}
 }
 
-// protectedVersions lists the versions something still depends on.
+// protectedVersions lists the versions something still depends on: the newest
+// installed version, whatever the current symlink points at, and every version
+// some tenant's unit points at.
 func (s *Service) protectedVersions() map[string]bool {
 	out := map[string]bool{}
 	if cur, err := s.Store.CurrentVersion(); err == nil {
 		out[cur.Version] = true
 	}
-	if prev, err := s.Store.PreviousVersion(); err == nil {
-		out[prev.Version] = true
-	}
 	if target, err := os.Readlink(s.Cfg.CurrentLink()); err == nil {
 		out[filepath.Base(target)] = true
+	}
+	if targets, err := s.Store.TenantVersionTargets(); err == nil {
+		for v := range targets {
+			out[v] = true
+		}
 	}
 	return out
 }

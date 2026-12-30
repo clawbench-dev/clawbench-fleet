@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
@@ -77,6 +78,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/tenants/{id}/start", s.protected(s.handleStart))
 	s.mux.HandleFunc("POST /api/tenants/{id}/stop", s.protected(s.handleStop))
 	s.mux.HandleFunc("POST /api/tenants/{id}/restart", s.protected(s.handleRestart))
+	s.mux.HandleFunc("POST /api/tenants/{id}/upgrade", s.protected(s.handleTenantUpgrade))
 	s.mux.HandleFunc("POST /api/tenants/{id}/reset-password", s.protected(s.handleResetPassword))
 	s.mux.HandleFunc("POST /api/tenants/{id}/ssh", s.protected(s.handleTenantSSH))
 	s.mux.HandleFunc("POST /api/tenants/{id}/sudo", s.protected(s.handleTenantSudo))
@@ -102,7 +104,6 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("POST /api/upgrades/upload", s.protected(s.handleUploadVersion))
 	s.mux.HandleFunc("POST /api/upgrades/{version}/pilot", s.protected(s.handlePilot))
 	s.mux.HandleFunc("POST /api/upgrades/{version}/apply", s.protected(s.handleApplyUpgrade))
-	s.mux.HandleFunc("POST /api/upgrades/rollback", s.protected(s.handleRollback))
 	s.mux.HandleFunc("GET /api/upgrades/self", s.protected(s.handleSelfInfo))
 	s.mux.HandleFunc("POST /api/upgrades/self", s.protected(s.handleSelfUpgrade))
 	s.mux.HandleFunc("POST /api/upgrades/self/adopt", s.protected(s.handleSelfAdopt))
@@ -322,6 +323,22 @@ func decodeJSON(w http.ResponseWriter, r *http.Request, v any) bool {
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(v); err != nil {
+		writeErr(w, http.StatusBadRequest, "invalid_json", "请求内容格式不正确："+err.Error())
+		return false
+	}
+	return true
+}
+
+// decodeJSONOptional is decodeJSON but an empty body (chunked, Content-Length
+// -1, no bytes) is accepted as "nothing provided" rather than a format error.
+func decodeJSONOptional(w http.ResponseWriter, r *http.Request, v any) bool {
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<20)
+	dec := json.NewDecoder(r.Body)
+	dec.DisallowUnknownFields()
+	if err := dec.Decode(v); err != nil {
+		if errors.Is(err, io.EOF) {
+			return true
+		}
 		writeErr(w, http.StatusBadRequest, "invalid_json", "请求内容格式不正确："+err.Error())
 		return false
 	}

@@ -428,14 +428,11 @@ func TestIntegrationUpgradeFlow(t *testing.T) {
 		}
 		time.Sleep(100 * time.Millisecond)
 	}
-	cur, err := p.core.Svc.CurrentVersion()
-	if err != nil || cur.Version != "0.140.0" {
-		t.Fatalf("current version = %+v %v", cur, err)
-	}
-	// The symlink systemd would start points at the current version.
-	target, err := os.Readlink(p.core.Cfg.CurrentLink())
-	if err != nil || !strings.HasSuffix(target, "0.140.0") {
-		t.Fatalf("current symlink = %q %v", target, err)
+	// The batch moved the tenant's own unit to 0.140.0; there is no shared
+	// "current" version to switch, and nothing is rolled back.
+	tenant, err := p.core.Svc.GetTenant(id)
+	if err != nil || tenant.VersionTarget != "0.140.0" || tenant.Version != "0.140.0" {
+		t.Fatalf("tenant after batch = %+v %v", tenant, err)
 	}
 }
 

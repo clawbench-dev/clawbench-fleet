@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
-import { AlertTriangle, ArrowUpCircle, Download, LoaderCircle, Play, RotateCcw, UploadCloud } from 'lucide-vue-next'
+import { AlertTriangle, ArrowUpCircle, Download, LoaderCircle, Play, UploadCloud } from 'lucide-vue-next'
 import { api, errorMessage } from '../api'
 import ConfirmDialog from '../components/ConfirmDialog.vue'
 import EmptyState from '../components/EmptyState.vue'
@@ -19,12 +19,10 @@ const uploading = ref(false)
 const file = ref<File | null>(null)
 const pilotTenant = ref(0)
 const activeJob = ref<Job | null>(null)
-// 试点和回滚都要切软链 + 重启 + 健康检查，一次要几十秒，期间按钮上必须有反馈。
+// 试点要改单元 + 重启 + 健康检查，一次要几十秒，期间按钮上必须有反馈。
 const pilotingId = ref(0)
 const applyingVersion = ref('')
-const rollbackBusy = ref(false)
 const pendingApply = ref<Version | null>(null)
-const confirmRollback = ref(false)
 const npmPackage = ref('')
 const npmRegistry = ref('')
 const npmRegistryFrom = ref('')
@@ -258,7 +256,7 @@ async function pilot(version: Version) {
     toast(`试点成功：${version.version}`, 'success')
     load()
   } catch (e) {
-    toast(errorMessage(e, '试点失败，已自动回滚'), 'error')
+    toast(errorMessage(e, '试点失败'), 'error')
     load()
   } finally {
     pilotingId.value = 0
@@ -282,21 +280,6 @@ async function doApply() {
   }
 }
 
-async function doRollback() {
-  rollbackBusy.value = true
-  try {
-    const res = await api.post<{ job: Job }>('/upgrades/rollback')
-    confirmRollback.value = false
-    activeJob.value = res.job
-    toast('回滚已开始', 'success')
-    pollJob(res.job.id)
-  } catch (e) {
-    toast(errorMessage(e, '回滚失败'), 'error')
-  } finally {
-    rollbackBusy.value = false
-  }
-}
-
 function pollJob(id: number) {
   window.clearInterval(timer)
   timer = window.setInterval(async () => {
@@ -308,7 +291,7 @@ function pollJob(id: number) {
         if (res.job.status === 'succeeded') {
           toast('升级任务完成', 'success')
         } else {
-          toast('升级失败，已经回滚到上一版', 'error')
+          toast('升级有失败项，明细见下方任务进度', 'error')
         }
         load()
       }
@@ -325,13 +308,11 @@ const progress = computed(() => {
 
 function statusBadge(v: Version): string {
   if (v.status === 'current') return 'badge-ok'
-  if (v.status === 'previous') return 'badge-neutral'
   return 'badge-neutral'
 }
 
 function statusText(v: Version): string {
-  if (v.status === 'current') return '当前版本'
-  if (v.status === 'previous') return '上一版'
+  if (v.status === 'current') return '最新版本'
   return '已安装'
 }
 </script>
@@ -342,8 +323,8 @@ function statusText(v: Version): string {
       <div class="card">
         <div class="card-header">
           <div>
-            <div class="card-title">当前版本</div>
-            <div class="card-sub">所有实例共享同一份程序，升级就是切软链再重启</div>
+            <div class="card-title">最新版本</div>
+            <div class="card-sub">新建实例默认用它；每个实例各指自己的一份程序，升级只重启那个实例</div>
           </div>
           <ArrowUpCircle :size="20" color="var(--accent)" />
         </div>
@@ -358,13 +339,7 @@ function statusText(v: Version): string {
           <LoaderCircle :size="15" class="spin" />
           <span>正在读取版本信息…</span>
         </div>
-        <div v-else class="empty" style="padding: 18px">还没有当前版本，先从 npm 安装或上传一个 Clawbench 二进制。</div>
-        <div class="form-actions" style="justify-content: flex-start">
-          <button class="btn" type="button" :disabled="!current || rollbackBusy" @click="confirmRollback = true">
-            <LoaderCircle v-if="rollbackBusy" :size="15" class="spin" />
-            <RotateCcw v-else :size="15" /> {{ rollbackBusy ? '正在回滚…' : '回滚到上一版' }}
-          </button>
-        </div>
+        <div v-else class="empty" style="padding: 18px">还没有任何版本，先从 npm 安装或上传一个 Clawbench 二进制。</div>
       </div>
 
       <div class="card">
@@ -372,7 +347,7 @@ function statusText(v: Version): string {
           <div>
             <div class="card-title">从 npm 安装</div>
             <div class="card-sub">
-              {{ npmPackage ? `从 ${npmPackage} 拉取，装进独立目录，旧版本保留可回滚` : '从 npm 拉取新版本' }}
+              {{ npmPackage ? `从 ${npmPackage} 拉取，装进独立目录，旧版本会保留` : '从 npm 拉取新版本' }}
             </div>
             <div v-if="npmRegistry" class="small mono muted-2" style="margin-top: 5px; word-break: break-all">
               源：{{ npmRegistry }}
@@ -415,7 +390,7 @@ function statusText(v: Version): string {
       <div class="card-header">
         <div>
           <div class="card-title">已安装版本</div>
-          <div class="card-sub">只保留最近 5 个版本（当前版和上一版始终保留）；试点只重启选中的实例，失败会自动切回去</div>
+          <div class="card-sub">只保留最近 5 个版本（任何实例正在用的版本都不删）；试点只重启选中的实例，失败只标错、不回退</div>
         </div>
         <div class="row">
           <select v-model.number="pilotTenant" class="select" style="width: 190px">
@@ -607,7 +582,7 @@ function statusText(v: Version): string {
     <ConfirmDialog
       :open="!!pendingApply"
       title="批量升级"
-      :message="`把所有运行中的实例升级到 ${pendingApply?.version || ''}。\n\n每个实例会重启一次，员工会短暂断线。任何一个失败都会立即停止并回滚已升级的实例。`"
+      :message="`把所有运行中的实例升级到 ${pendingApply?.version || ''}。\n\n每个实例会重启一次，员工会短暂断线。某个实例起不来会标成出错并写明原因，其他实例照常升完，不会自动回退。`"
       confirm-text="开始批量升级"
       :busy="!!applyingVersion"
       busy-text="正在创建任务…"
@@ -640,17 +615,6 @@ function statusText(v: Version): string {
       @confirm="adoptSelf"
     />
 
-    <ConfirmDialog
-      :open="confirmRollback"
-      title="回滚版本"
-      message="把所有运行中的实例切回上一版并重启。回滚本身也会逐个做健康检查，失败会停止并报告。"
-      confirm-text="确认回滚"
-      :busy="rollbackBusy"
-      busy-text="正在创建回滚任务…"
-      danger
-      @cancel="confirmRollback = false"
-      @confirm="doRollback"
-    />
   </div>
 </template>
 
