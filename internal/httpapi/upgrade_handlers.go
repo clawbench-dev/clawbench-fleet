@@ -125,6 +125,29 @@ func (s *Server) handleSelfUpgrade(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusAccepted, body)
 }
 
+// handleSelfNpmVersions lists the published versions of the platform package.
+// Like the Clawbench catalog, a failure is a warning so the page still renders.
+func (s *Server) handleSelfNpmVersions(w http.ResponseWriter, r *http.Request) {
+	writeJSON(w, http.StatusOK, s.svc.SelfNpmCatalog(r.Context()))
+}
+
+// handleSelfNpmUpgrade downloads one platform version from npm, swaps it in
+// and restarts. Same reply contract as the upload: the response is written
+// before the restart, and Restarting tells the page to wait for /api/health.
+func (s *Server) handleSelfNpmUpgrade(w http.ResponseWriter, r *http.Request) {
+	version := r.PathValue("version")
+	res, err := s.svc.UpgradeSelfFromNpm(r.Context(), version, auditCtx(r))
+	if err != nil && (res == nil || !res.Restarting) {
+		writeServiceErr(w, err)
+		return
+	}
+	body := map[string]any{"result": res, "restarting": res.Restarting}
+	if err != nil {
+		body["warning"] = err.Error()
+	}
+	writeJSON(w, http.StatusAccepted, body)
+}
+
 func (s *Server) handleJob(w http.ResponseWriter, r *http.Request) {
 	id, err := pathID(r)
 	if err != nil {

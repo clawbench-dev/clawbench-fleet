@@ -18,6 +18,9 @@ func TestDefaultNormalizes(t *testing.T) {
 	if cfg.Clawbench.NpmPackage != "@xulongzhe/clawbench" {
 		t.Fatalf("npm package = %q", cfg.Clawbench.NpmPackage)
 	}
+	if cfg.Clawbench.SelfNpmPackage != "@xulongzhe/clawbench-fleet" {
+		t.Fatalf("self npm package = %q", cfg.Clawbench.SelfNpmPackage)
+	}
 }
 
 func TestSSHDefaultsAndNormalize(t *testing.T) {
@@ -89,6 +92,7 @@ func TestNormalizeRejectsBadValues(t *testing.T) {
 		"memory max":          func(c *Config) { c.Clawbench.DefaultMemoryMax = "many" },
 		"tasks max":           func(c *Config) { c.Clawbench.DefaultTasksMax = 0 },
 		"npm package":         func(c *Config) { c.Clawbench.NpmPackage = "clawbench" },
+		"self npm package":    func(c *Config) { c.Clawbench.SelfNpmPackage = "clawbench-fleet" },
 		"backup hour":         func(c *Config) { c.Backup.Hour = 24 },
 	}
 	for name, mutate := range cases {
@@ -103,6 +107,7 @@ func TestNormalizeRejectsBadValues(t *testing.T) {
 func TestNormalizeFillsDefaults(t *testing.T) {
 	cfg := Default()
 	cfg.Clawbench.NpmPackage = ""
+	cfg.Clawbench.SelfNpmPackage = ""
 	cfg.Backup.RetentionDays = 0
 	cfg.Trash.RetentionDays = 0
 	cfg.Audit.RetentionDays = 0
@@ -112,6 +117,9 @@ func TestNormalizeFillsDefaults(t *testing.T) {
 	}
 	if cfg.Clawbench.NpmPackage != "@xulongzhe/clawbench" {
 		t.Fatalf("npm package = %q", cfg.Clawbench.NpmPackage)
+	}
+	if cfg.Clawbench.SelfNpmPackage != "@xulongzhe/clawbench-fleet" {
+		t.Fatalf("self npm package = %q", cfg.Clawbench.SelfNpmPackage)
 	}
 	if cfg.Backup.RetentionDays != 7 || cfg.Trash.RetentionDays != 30 || cfg.Audit.RetentionDays != 180 {
 		t.Fatalf("retention defaults: %+v", cfg)

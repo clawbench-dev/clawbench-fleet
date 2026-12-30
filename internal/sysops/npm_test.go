@@ -58,6 +58,25 @@ func TestNpmPlatformPackage(t *testing.T) {
 	}
 }
 
+// TestNpmBinaryPathFollowsThePackageName: the executable inside a platform
+// package is named after the package, so the fleet platform package resolves
+// to bin/clawbench-fleet rather than bin/clawbench.
+func TestNpmBinaryPathFollowsThePackageName(t *testing.T) {
+	bin, err := NpmBinaryPath("/tmp/prefix", "@xulongzhe/clawbench-fleet")
+	if err != nil {
+		t.Fatal(err)
+	}
+	platform, err := NpmPlatformPackage("@xulongzhe/clawbench-fleet")
+	if err != nil {
+		t.Fatal(err)
+	}
+	scope, name, _ := strings.Cut(platform, "/")
+	want := filepath.Join("/tmp/prefix", "node_modules", scope, name, "bin", "clawbench-fleet")
+	if bin != want {
+		t.Fatalf("got %s want %s", bin, want)
+	}
+}
+
 // TestNpmPlatformPackageRejectsEmptyName covers the "@scope/" form, which is a
 // typo an operator can easily make in config.yaml. It has to be reported
 // instead of producing a package like "@scope/-linux-x64".

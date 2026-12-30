@@ -273,7 +273,11 @@ func locateNpmBinary(prefix, pkg string) (string, error) {
 			return p, nil
 		}
 	}
-	matches, _ := filepath.Glob(filepath.Join(prefix, "node_modules", "*", "*", "bin", "clawbench"))
+	_, name, _ := strings.Cut(pkg, "/")
+	if name == "" {
+		name = "clawbench"
+	}
+	matches, _ := filepath.Glob(filepath.Join(prefix, "node_modules", "*", "*", "bin", name))
 	for _, m := range matches {
 		if fi, err := os.Stat(m); err == nil && !fi.IsDir() {
 			return m, nil

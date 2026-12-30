@@ -110,6 +110,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/upgrades/self", s.protected(s.handleSelfInfo))
 	s.mux.HandleFunc("POST /api/upgrades/self", s.protected(s.handleSelfUpgrade))
 	s.mux.HandleFunc("POST /api/upgrades/self/adopt", s.protected(s.handleSelfAdopt))
+	s.mux.HandleFunc("GET /api/upgrades/self/npm", s.protected(s.handleSelfNpmVersions))
+	s.mux.HandleFunc("POST /api/upgrades/self/npm/{version}/upgrade", s.protected(s.handleSelfNpmUpgrade))
 
 	s.mux.HandleFunc("GET /api/jobs/{id}", s.protected(s.handleJob))
 	s.mux.HandleFunc("GET /api/jobs/{id}/artifacts/{name}", s.protected(s.handleJobArtifact))

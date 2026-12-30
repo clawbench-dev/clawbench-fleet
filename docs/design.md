@@ -528,7 +528,8 @@ bob,李四,产品部
 
 平台自身升级（升级平台，不是升级实例）：
 
-- 升级中心多一个「升级平台自身」区块，上传的是 `clawbench-fleet` 自己的二进制，和第 7.10 节升级租户实例完全是两条线，互不影响。
+- 升级中心多一个「升级平台自身」区块，上传的是 `clawbench-fleet` 自己的二进制，或者选一个 npm 上的平台版本（包名 `clawbench.self_npm_package`，默认 `@xulongzhe/clawbench-fleet`），和第 7.10 节升级租户实例完全是两条线，互不影响。
+- 两条路走同一套预检和替换流程：先检查没在 `--dev`、程序路径找得到、systemd 单元已存在、程序目录可写，再从上传文件或 npm 下载目录里读出 `--version`，然后备份 → 原子替换 → 重启。npm 那条路下载到临时目录，取平台包里的 `bin/clawbench-fleet`（文件名跟包名走），用完删掉临时目录。
 - 顺序固定为：写临时文件 → 跑 `--version` 读出上传的版本 → 备份当前程序到 `<程序路径>.bak` → 原子替换 → 重启 `clawbench-fleet.service`。
 - 所有能失败的事都在替换之前：文件不是可运行程序、版本和当前完全一样、程序目录不可写、备份失败，都会直接报错，此时磁盘上的程序一个字节都没变，平台照常运行，可以重试。
 - 替换用的是「先写到同目录临时文件再改名」，任何一步失败都保证目录里仍然有一个能启动的程序，不会出现「装到一半没有二进制」的不可恢复状态。
@@ -761,6 +762,8 @@ WantedBy=multi-user.target
 | GET | `/api/upgrades/self` | 平台自身版本、程序路径、是否支持自升级 |
 | POST | `/api/upgrades/self` | 上传平台二进制（multipart），替换并重启平台服务 |
 | POST | `/api/upgrades/self/adopt` | 把手工启动（nohup）的平台写进 systemd、设成开机自启、停掉旧进程并重启；要求配置文件在 `/etc/clawbench-fleet/config.yaml` |
+| GET | `/api/upgrades/self/npm` | npm 上平台自身的版本列表 |
+| POST | `/api/upgrades/self/npm/{version}/upgrade` | 从 npm 下载平台该版本，替换并重启平台服务 |
 
 ### 10.7 任务、审计、设置
 
@@ -966,6 +969,7 @@ clawbench:
   default_tasks_max: 512
   disk_warn_gb: 5
   npm_package: "@xulongzhe/clawbench"
+  self_npm_package: "@xulongzhe/clawbench-fleet"
   npm_registry: ""
 
 backup:

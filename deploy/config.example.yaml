@@ -31,6 +31,8 @@ clawbench:
   public_host: ""
   # 从 npm 安装新版本时用的包名（Clawbench 官方发布包）
   npm_package: "@xulongzhe/clawbench"
+  # 平台自身在 npm 上的包名（升级中心「从 npm 升级平台」用）
+  self_npm_package: "@xulongzhe/clawbench-fleet"
   # npm 源；留空用服务器默认源。内网可填私有镜像，例如
   # https://registry.npmmirror.com/
   npm_registry: ""
