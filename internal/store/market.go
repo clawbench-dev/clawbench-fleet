@@ -50,9 +50,9 @@ func (s *Store) SaveMarketVersion(item domain.MarketItem, ver domain.MarketVersi
 	if ver.UploadedAt == "" {
 		ver.UploadedAt = at
 	}
-	if _, err := tx.Exec(`INSERT INTO market_versions(kind, item_id, version, sha256, size_bytes, file_path, capabilities, server_json, uploaded_at)
-		VALUES(?,?,?,?,?,?,?,?,?)`,
-		item.Kind, item.ID, ver.Version, ver.SHA256, ver.SizeBytes, ver.FilePath, string(caps), ver.Server, ver.UploadedAt); err != nil {
+	if _, err := tx.Exec(`INSERT INTO market_versions(kind, item_id, version, sha256, size_bytes, file_path, capabilities, server_json, preview_json, uploaded_at)
+		VALUES(?,?,?,?,?,?,?,?,?,?)`,
+		item.Kind, item.ID, ver.Version, ver.SHA256, ver.SizeBytes, ver.FilePath, string(caps), ver.Server, string(ver.Preview), ver.UploadedAt); err != nil {
 		return err
 	}
 	return tx.Commit()
@@ -60,8 +60,8 @@ func (s *Store) SaveMarketVersion(item domain.MarketItem, ver domain.MarketVersi
 
 func (s *Store) ListMarketItems(kind string) ([]domain.MarketItem, error) {
 	rows, err := s.db.Query(`SELECT i.kind, i.id, i.name, i.description, i.publisher, i.icon, i.categories,
-			i.created_at, i.updated_at,
-			v.version, v.sha256, v.size_bytes, v.capabilities, v.server_json, v.uploaded_at
+			i.created_at, i.updated_at, i.downloads,
+			v.version, v.sha256, v.size_bytes, v.capabilities, v.server_json, v.preview_json, v.uploaded_at
 		FROM market_items i
 		JOIN market_versions v ON v.id = (
 			SELECT id FROM market_versions WHERE kind=i.kind AND item_id=i.id ORDER BY id DESC LIMIT 1
@@ -75,16 +75,19 @@ func (s *Store) ListMarketItems(kind string) ([]domain.MarketItem, error) {
 	out := []domain.MarketItem{}
 	for rows.Next() {
 		var it domain.MarketItem
-		var categories, caps, server, uploaded string
+		var categories, caps, server, preview, uploaded string
 		if err := rows.Scan(&it.Kind, &it.ID, &it.Name, &it.Description, &it.Publisher, &it.Icon, &categories,
-			&it.CreatedAt, &it.UpdatedAt,
-			&it.Version, &it.SHA256, &it.SizeBytes, &caps, &server, &uploaded); err != nil {
+			&it.CreatedAt, &it.UpdatedAt, &it.Downloads,
+			&it.Version, &it.SHA256, &it.SizeBytes, &caps, &server, &preview, &uploaded); err != nil {
 			return nil, err
 		}
 		it.Categories = decodeMarketStrings(categories)
 		it.Capabilities = decodeMarketStrings(caps)
 		if server != "" {
 			it.Server = json.RawMessage(server)
+		}
+		if preview != "" {
+			it.Preview = json.RawMessage(preview)
 		}
 		out = append(out, it)
 	}
@@ -94,9 +97,9 @@ func (s *Store) ListMarketItems(kind string) ([]domain.MarketItem, error) {
 func (s *Store) GetMarketItem(kind, id string) (*domain.MarketItem, error) {
 	var it domain.MarketItem
 	var categories string
-	err := s.db.QueryRow(`SELECT kind, id, name, description, publisher, icon, categories, created_at, updated_at
+	err := s.db.QueryRow(`SELECT kind, id, name, description, publisher, icon, categories, downloads, created_at, updated_at
 		FROM market_items WHERE kind=? AND id=?`, kind, id).
-		Scan(&it.Kind, &it.ID, &it.Name, &it.Description, &it.Publisher, &it.Icon, &categories, &it.CreatedAt, &it.UpdatedAt)
+		Scan(&it.Kind, &it.ID, &it.Name, &it.Description, &it.Publisher, &it.Icon, &categories, &it.Downloads, &it.CreatedAt, &it.UpdatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -120,11 +123,12 @@ func (s *Store) GetMarketItem(kind, id string) (*domain.MarketItem, error) {
 	if latest.Server != "" {
 		it.Server = json.RawMessage(latest.Server)
 	}
+	it.Preview = latest.Preview
 	return &it, nil
 }
 
 func (s *Store) GetMarketVersion(kind, id, version string) (*domain.MarketVersion, error) {
-	query := `SELECT version, sha256, size_bytes, file_path, capabilities, server_json, uploaded_at
+	query := `SELECT version, sha256, size_bytes, file_path, capabilities, server_json, preview_json, uploaded_at
 		FROM market_versions WHERE kind=? AND item_id=?`
 	args := []any{kind, id}
 	if version == "" {
@@ -134,8 +138,8 @@ func (s *Store) GetMarketVersion(kind, id, version string) (*domain.MarketVersio
 		args = append(args, version)
 	}
 	var v domain.MarketVersion
-	var caps string
-	err := s.db.QueryRow(query, args...).Scan(&v.Version, &v.SHA256, &v.SizeBytes, &v.FilePath, &caps, &v.Server, &v.UploadedAt)
+	var caps, preview string
+	err := s.db.QueryRow(query, args...).Scan(&v.Version, &v.SHA256, &v.SizeBytes, &v.FilePath, &caps, &v.Server, &preview, &v.UploadedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, ErrNotFound
 	}
@@ -143,6 +147,9 @@ func (s *Store) GetMarketVersion(kind, id, version string) (*domain.MarketVersio
 		return nil, err
 	}
 	v.Capabilities = decodeMarketStrings(caps)
+	if preview != "" {
+		v.Preview = json.RawMessage(preview)
+	}
 	return &v, nil
 }
 
@@ -172,7 +179,7 @@ func (s *Store) DeleteMarketItem(kind, id string) ([]domain.MarketVersion, error
 }
 
 func (s *Store) marketVersions(kind, id string) ([]domain.MarketVersion, error) {
-	rows, err := s.db.Query(`SELECT version, sha256, size_bytes, file_path, capabilities, server_json, uploaded_at
+	rows, err := s.db.Query(`SELECT version, sha256, size_bytes, file_path, capabilities, server_json, preview_json, uploaded_at
 		FROM market_versions WHERE kind=? AND item_id=? ORDER BY id DESC`, kind, id)
 	if err != nil {
 		return nil, err
@@ -181,14 +188,25 @@ func (s *Store) marketVersions(kind, id string) ([]domain.MarketVersion, error) 
 	var out []domain.MarketVersion
 	for rows.Next() {
 		var v domain.MarketVersion
-		var caps string
-		if err := rows.Scan(&v.Version, &v.SHA256, &v.SizeBytes, &v.FilePath, &caps, &v.Server, &v.UploadedAt); err != nil {
+		var caps, preview string
+		if err := rows.Scan(&v.Version, &v.SHA256, &v.SizeBytes, &v.FilePath, &caps, &v.Server, &preview, &v.UploadedAt); err != nil {
 			return nil, err
 		}
 		v.Capabilities = decodeMarketStrings(caps)
+		if preview != "" {
+			v.Preview = json.RawMessage(preview)
+		}
 		out = append(out, v)
 	}
 	return out, rows.Err()
+}
+
+// AddMarketDownload increments the download counter of one item. It never
+// fails the download itself: the count is a statistic, not state the caller
+// needs back.
+func (s *Store) AddMarketDownload(kind, id string) error {
+	_, err := s.db.Exec(`UPDATE market_items SET downloads = downloads + 1 WHERE kind=? AND id=?`, kind, id)
+	return err
 }
 
 func decodeMarketStrings(raw string) []string {

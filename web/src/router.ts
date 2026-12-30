@@ -5,7 +5,7 @@ import ConfigCenterView from './views/ConfigCenterView.vue'
 import GuestView from './views/GuestView.vue'
 import ImportView from './views/ImportView.vue'
 import LoginView from './views/LoginView.vue'
-import MarketView from './views/MarketView.vue'
+import MarketCenterView from './views/MarketCenterView.vue'
 import OverviewView from './views/OverviewView.vue'
 import SettingsView from './views/SettingsView.vue'
 import TenantCreateView from './views/TenantCreateView.vue'
@@ -45,10 +45,16 @@ export const router = createRouter({
       meta: { title: '批量导入', sub: '用 CSV 一次创建多个租户' },
     },
     {
-      path: '/market',
-      component: MarketView,
-      meta: { title: '资源中心', sub: '托管应用、Skill 和 MCP，供租户实例从市场下载安装' },
+      path: '/market-center/:kind(apps|skills|mcp|workflows)',
+      component: MarketCenterView,
+      meta: { title: '应用中心', sub: '托管应用、Skill、MCP 和工作流，供租户实例从各自的市场下载安装' },
     },
+    // 应用中心的默认页；旧地址（四个独立入口、/market）一律指到第一个市场。
+    { path: '/market-center', redirect: '/market-center/apps' },
+    { path: '/resources/:kind(apps|skills|mcp|workflows)', redirect: (to) => `/market-center/${String(to.params.kind)}` },
+    { path: '/resources', redirect: '/market-center/apps' },
+    // 页面路由不能放 /market/ 下——那是租户实例读的公开市场接口前缀。
+    { path: '/market', redirect: '/market-center/apps' },
     {
       path: '/upgrades',
       component: UpgradesView,

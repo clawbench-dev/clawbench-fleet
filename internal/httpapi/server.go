@@ -153,6 +153,7 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /api/market/items", s.protected(s.handleMarketList))
 	s.mux.HandleFunc("GET /api/market/item", s.protected(s.handleMarketItem))
 	s.mux.HandleFunc("POST /api/market/upload", s.protected(s.handleMarketUpload))
+	s.mux.HandleFunc("POST /api/market/upload-batch", s.protected(s.handleMarketUploadBatch))
 	s.mux.HandleFunc("POST /api/market/mcp", s.protected(s.handleMarketMCP))
 	s.mux.HandleFunc("DELETE /api/market/item", s.protected(s.handleMarketDelete))
 	s.mux.HandleFunc("GET /api/market/item/download", s.protected(s.handleMarketDownload))
@@ -164,6 +165,8 @@ func (s *Server) routes() {
 	s.mux.HandleFunc("GET /market/apps/packages/{id}/{version}", s.marketPublic(s.handlePublicPackage(domain.MarketKindApps)))
 	s.mux.HandleFunc("GET /market/skills/index.json", s.marketPublic(s.handlePublicSkillsIndex))
 	s.mux.HandleFunc("GET /market/skills/packages/{id}/{version}", s.marketPublic(s.handlePublicPackage(domain.MarketKindSkills)))
+	s.mux.HandleFunc("GET /market/workflows/index.json", s.marketPublic(s.handlePublicWorkflowsIndex))
+	s.mux.HandleFunc("GET /market/workflows/packages/{id}/{version}", s.marketPublic(s.handlePublicPackage(domain.MarketKindWorkflows)))
 	s.mux.HandleFunc("GET /market/mcp/v0.1/servers", s.marketPublic(s.handlePublicMCPServers))
 	s.mux.HandleFunc("GET /market/mcp/v0.1/servers/{name}/versions/latest", s.marketPublic(s.handlePublicMCPServerDetail))
 
