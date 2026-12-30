@@ -3,7 +3,7 @@ import { onMounted } from 'vue'
 import { useRoute, useRouter } from 'vue-router'
 import AppShell from './components/AppShell.vue'
 import ToastHost from './components/ToastHost.vue'
-import { auth, loadMe } from './stores/auth'
+import { auth, clearSession, loadMe } from './stores/auth'
 
 const route = useRoute()
 const router = useRouter()
@@ -19,7 +19,7 @@ onMounted(async () => {
 })
 
 window.addEventListener('fleet:unauthorized', () => {
-  auth.admin = null
+  clearSession()
   if (!publicPaths.includes(route.path)) {
     router.replace('/login')
   }

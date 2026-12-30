@@ -53,7 +53,15 @@ if ! command -v npm >/dev/null; then
   echo "      需要手动上传安装包，或先安装 Node.js 再重启本服务。"
 fi
 
-install -m 0755 "${BIN_SRC}" "${BIN_DST}"
+# The npm package ships a JS launcher, not a binary. It imports ./platform.js
+# and resolves its platform package through node's module lookup, so it has to
+# stay where npm put it: copy it elsewhere and both lookups fail. Link to it
+# instead, which also means `npm i -g ...@latest` updates what the unit runs.
+if [[ "${BIN_SRC}" == *.js ]]; then
+  ln -sfn "${BIN_SRC}" "${BIN_DST}"
+else
+  install -m 0755 "${BIN_SRC}" "${BIN_DST}"
+fi
 install -d -m 0755 "${CONF_DIR}"
 install -d -m 0700 "${DATA_DIR}"
 install -d -m 0755 "${INSTALL_DIR}/versions"

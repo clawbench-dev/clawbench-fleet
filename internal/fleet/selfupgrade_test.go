@@ -466,3 +466,147 @@ func TestListenPortReadsTheConfiguredAddress(t *testing.T) {
 		t.Fatal("an address without a host must be an error")
 	}
 }
+
+// TestUpgradeSelfFromNpmSwapsAndRestarts is the npm path of the platform
+// upgrade: the version is downloaded into a throwaway prefix, its binary is
+// handed to the swap and the service is restarted once.
+func TestUpgradeSelfFromNpmSwapsAndRestarts(t *testing.T) {
+	svc, sys := withSelfSys(t)
+	if err := svc.Sys.WriteUnit(context.Background(), sysops.SelfUnit, "[Service]\n"); err != nil {
+		t.Fatal(err)
+	}
+	res, err := svc.UpgradeSelfFromNpm(context.Background(), "0.9.0", AuditContext{Actor: "tester"})
+	if err != nil {
+		t.Fatalf("upgrade: %v", err)
+	}
+	if !res.Restarting || res.UploadedVersion != "0.9.0" {
+		t.Fatalf("result = %+v", res)
+	}
+	if len(sys.replaced) != 1 || sys.restarted != 1 {
+		t.Fatalf("replaced=%v restarted=%d", sys.replaced, sys.restarted)
+	}
+	if _, statErr := os.Stat(res.BackupPath); statErr != nil {
+		t.Fatalf("backup missing: %v", statErr)
+	}
+}
+
+// TestUpgradeSelfFromNpmRefusesBeforeAdoption keeps the same promise as the
+// upload path: without a unit nothing would start the new build.
+func TestUpgradeSelfFromNpmRefusesBeforeAdoption(t *testing.T) {
+	svc, sys := withSelfSys(t)
+	if _, err := svc.UpgradeSelfFromNpm(context.Background(), "0.9.0", AuditContext{}); err == nil {
+		t.Fatal("an un-adopted platform must refuse an npm upgrade")
+	}
+	if len(sys.replaced) != 0 || sys.restarted != 0 {
+		t.Fatalf("nothing may be touched: replaced=%v restarted=%d", sys.replaced, sys.restarted)
+	}
+}
+
+// TestUpgradeSelfFromNpmRejectsBadVersion covers the version shapes the page
+// can send: a malformed one and the version already running.
+func TestUpgradeSelfFromNpmRejectsBadVersion(t *testing.T) {
+	svc, _ := withSelfSys(t)
+	if err := svc.Sys.WriteUnit(context.Background(), sysops.SelfUnit, "[Service]\n"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := svc.UpgradeSelfFromNpm(context.Background(), "not a version", AuditContext{}); err == nil {
+		t.Fatal("a malformed version must be rejected")
+	}
+	if _, err := svc.UpgradeSelfFromNpm(context.Background(), version.Version, AuditContext{}); err == nil {
+		t.Fatal("the running version must be rejected")
+	}
+}
+
+// TestSelfNpmCatalogListsVersionsNewestFirst: the page shows the newest first,
+// like the Clawbench catalog does.
+func TestSelfNpmCatalogListsVersionsNewestFirst(t *testing.T) {
+	svc := newService(t)
+	cat := svc.SelfNpmCatalog(context.Background())
+	if cat.Package != svc.Cfg.Clawbench.SelfNpmPackage || cat.Warning != "" {
+		t.Fatalf("catalog = %+v", cat)
+	}
+	if len(cat.Versions) == 0 || cat.Versions[0] != "0.143.0" {
+		t.Fatalf("versions = %v", cat.Versions)
+	}
+}
+
+// selfNpmSys scripts the npm side of the platform upgrade: the catalog and the
+// download, so the failure branches can be exercised without a registry.
+type selfNpmSys struct {
+	*selfSys
+	versions    []string
+	versionsErr error
+	installErr  error
+}
+
+func (s *selfNpmSys) NpmVersions(ctx context.Context, pkg, registry string) ([]string, error) {
+	if s.versionsErr != nil {
+		return nil, s.versionsErr
+	}
+	if s.versions != nil {
+		return s.versions, nil
+	}
+	return s.Fake.NpmVersions(ctx, pkg, registry)
+}
+
+func (s *selfNpmSys) NpmInstall(ctx context.Context, prefix, pkg, version, registry string) error {
+	if s.installErr != nil {
+		return s.installErr
+	}
+	return s.Fake.NpmInstall(ctx, prefix, pkg, version, registry)
+}
+
+func withSelfNpmSys(t *testing.T) (*Service, *selfNpmSys) {
+	t.Helper()
+	svc, base := withSelfSys(t)
+	sys := &selfNpmSys{selfSys: base}
+	svc.Sys = sys
+	return svc, sys
+}
+
+// TestSelfNpmCatalogReportsFailuresAndCleansVersions: a failing lookup is a
+// warning (the page must still render), a configured registry wins, and blank
+// or malformed entries from npm are dropped.
+func TestSelfNpmCatalogReportsFailuresAndCleansVersions(t *testing.T) {
+	svc, sys := withSelfNpmSys(t)
+	sys.versionsErr = errors.New("network down")
+	if cat := svc.SelfNpmCatalog(context.Background()); !strings.Contains(cat.Warning, "network down") {
+		t.Fatalf("warning = %q", cat.Warning)
+	}
+
+	sys.versionsErr = nil
+	sys.versions = []string{" 0.2.0 ", "", "0.2.0", "not a version", "0.1.0"}
+	svc.Cfg.Clawbench.NpmRegistry = "https://mirror.example.com/"
+	cat := svc.SelfNpmCatalog(context.Background())
+	if cat.Registry != "https://mirror.example.com/" {
+		t.Fatalf("registry = %q", cat.Registry)
+	}
+	if len(cat.Versions) != 2 || cat.Versions[0] != "0.2.0" || cat.Versions[1] != "0.1.0" {
+		t.Fatalf("versions = %v", cat.Versions)
+	}
+}
+
+// TestUpgradeSelfFromNpmReportsInstallAndValidationFailures keeps the platform
+// untouched when the download or the version check fails.
+func TestUpgradeSelfFromNpmReportsInstallAndValidationFailures(t *testing.T) {
+	svc, sys := withSelfNpmSys(t)
+	if err := svc.Sys.WriteUnit(context.Background(), sysops.SelfUnit, "[Service]\n"); err != nil {
+		t.Fatal(err)
+	}
+	sys.installErr = errors.New("404 not found")
+	if _, err := svc.UpgradeSelfFromNpm(context.Background(), "0.9.0", AuditContext{}); err == nil || !strings.Contains(err.Error(), "404 not found") {
+		t.Fatalf("install err = %v", err)
+	}
+	if len(sys.replaced) != 0 || sys.restarted != 0 {
+		t.Fatalf("nothing may be touched: replaced=%v restarted=%d", sys.replaced, sys.restarted)
+	}
+
+	sys.installErr = nil
+	sys.checkupErr = errors.New("cannot run")
+	if _, err := svc.UpgradeSelfFromNpm(context.Background(), "0.9.0", AuditContext{}); err == nil || !strings.Contains(err.Error(), "不是可用的平台程序") {
+		t.Fatalf("checkup err = %v", err)
+	}
+	if len(sys.replaced) != 0 || sys.restarted != 0 {
+		t.Fatalf("nothing may be touched: replaced=%v restarted=%d", sys.replaced, sys.restarted)
+	}
+}

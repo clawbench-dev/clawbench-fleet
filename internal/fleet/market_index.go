@@ -18,19 +18,20 @@ type AppIndex struct {
 
 // AppIndexEntry is one app in AppIndex.
 type AppIndexEntry struct {
-	ID                 string   `json:"id"`
-	Name               string   `json:"name"`
-	Description        string   `json:"description"`
-	Version            string   `json:"version"`
-	Author             string   `json:"author"`
-	Icon               string   `json:"icon"`
-	ZipURL             string   `json:"zipUrl"`
-	SHA256             string   `json:"sha256"`
-	Size               int64    `json:"size"`
-	MinPlatformVersion string   `json:"minPlatformVersion"`
-	Homepage           string   `json:"homepage"`
-	Categories         []string `json:"categories"`
-	Capabilities       []string `json:"capabilities"`
+	ID                 string          `json:"id"`
+	Name               string          `json:"name"`
+	Description        string          `json:"description"`
+	Version            string          `json:"version"`
+	Author             string          `json:"author"`
+	Icon               string          `json:"icon"`
+	ZipURL             string          `json:"zipUrl"`
+	SHA256             string          `json:"sha256"`
+	Size               int64           `json:"size"`
+	MinPlatformVersion string          `json:"minPlatformVersion"`
+	Homepage           string          `json:"homepage"`
+	Categories         []string        `json:"categories"`
+	Capabilities       []string        `json:"capabilities"`
+	Preview            json.RawMessage `json:"preview,omitempty"`
 }
 
 // AppsIndex builds the app index from the hosted app packages.
@@ -54,6 +55,7 @@ func (s *Service) AppsIndex(baseURL string) (*AppIndex, error) {
 			Size:         it.SizeBytes,
 			Categories:   it.Categories,
 			Capabilities: it.Capabilities,
+			Preview:      it.Preview,
 		})
 	}
 	return idx, nil
@@ -68,16 +70,17 @@ type SkillIndex struct {
 
 // SkillIndexEntry is one skill in SkillIndex.
 type SkillIndexEntry struct {
-	ID          string   `json:"id"`
-	Name        string   `json:"name"`
-	Description string   `json:"description"`
-	Version     string   `json:"version"`
-	Publisher   string   `json:"publisher"`
-	Icon        string   `json:"icon"`
-	ZipURL      string   `json:"zipUrl"`
-	SHA256      string   `json:"sha256"`
-	Size        int64    `json:"size"`
-	Categories  []string `json:"categories"`
+	ID          string          `json:"id"`
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	Version     string          `json:"version"`
+	Publisher   string          `json:"publisher"`
+	Icon        string          `json:"icon"`
+	ZipURL      string          `json:"zipUrl"`
+	SHA256      string          `json:"sha256"`
+	Size        int64           `json:"size"`
+	Categories  []string        `json:"categories"`
+	Preview     json.RawMessage `json:"preview,omitempty"`
 }
 
 // SkillsIndex builds the skill index from the hosted skill packages.
@@ -100,6 +103,7 @@ func (s *Service) SkillsIndex(baseURL string) (*SkillIndex, error) {
 			SHA256:      it.SHA256,
 			Size:        it.SizeBytes,
 			Categories:  it.Categories,
+			Preview:     it.Preview,
 		})
 	}
 	return idx, nil
@@ -152,4 +156,55 @@ func (s *Service) MCPServerDetail(name string) (map[string]any, error) {
 		return nil, store.ErrNotFound
 	}
 	return map[string]any{"server": json.RawMessage(v.Server)}, nil
+}
+
+// WorkflowIndex is the clawbench-workflow-index format served to tenant
+// instances: the hosted workflows, each pointing at its zip package.
+type WorkflowIndex struct {
+	SchemaVersion int                  `json:"schemaVersion"`
+	Name          string               `json:"name"`
+	Workflows     []WorkflowIndexEntry `json:"workflows"`
+}
+
+// WorkflowIndexEntry is one workflow in WorkflowIndex. Preview carries the
+// parsed steps and prompts so the tenant market can show a preview without
+// downloading the package.
+type WorkflowIndexEntry struct {
+	ID          string          `json:"id"`
+	Name        string          `json:"name"`
+	Description string          `json:"description"`
+	Version     string          `json:"version"`
+	Publisher   string          `json:"publisher"`
+	Icon        string          `json:"icon"`
+	ZipURL      string          `json:"zipUrl"`
+	SHA256      string          `json:"sha256"`
+	Size        int64           `json:"size"`
+	Categories  []string        `json:"categories"`
+	Preview     json.RawMessage `json:"preview,omitempty"`
+}
+
+// WorkflowsIndex builds the workflow index from the hosted workflow packages.
+func (s *Service) WorkflowsIndex(baseURL string) (*WorkflowIndex, error) {
+	items, err := s.Store.ListMarketItems(domain.MarketKindWorkflows)
+	if err != nil {
+		return nil, err
+	}
+	idx := &WorkflowIndex{SchemaVersion: 1, Name: MarketSourceName, Workflows: make([]WorkflowIndexEntry, 0, len(items))}
+	base := strings.TrimRight(baseURL, "/")
+	for _, it := range items {
+		idx.Workflows = append(idx.Workflows, WorkflowIndexEntry{
+			ID:          it.ID,
+			Name:        it.Name,
+			Description: it.Description,
+			Version:     it.Version,
+			Publisher:   it.Publisher,
+			Icon:        it.Icon,
+			ZipURL:      base + "/market/workflows/packages/" + url.PathEscape(it.ID) + "/" + url.PathEscape(it.Version),
+			SHA256:      it.SHA256,
+			Size:        it.SizeBytes,
+			Categories:  it.Categories,
+			Preview:     it.Preview,
+		})
+	}
+	return idx, nil
 }

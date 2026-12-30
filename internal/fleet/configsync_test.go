@@ -12,9 +12,10 @@ import (
 	"clawbench-fleet/internal/store"
 )
 
-// TestApplyTenantConfigWritesEveryInstance pushes the unified config into a
-// small fleet and checks the value actually lands in each config.yaml.
-func TestApplyTenantConfigWritesEveryInstance(t *testing.T) {
+// TestApplyTenantConfigRewritesLocalFieldsOnly pushes config into a small
+// fleet and checks each instance's local fields are rewritten while the
+// enterprise entries stay out of config.yaml (they come from the config center).
+func TestApplyTenantConfigRewritesLocalFieldsOnly(t *testing.T) {
 	svc := newService(t)
 	ctx := context.Background()
 	ac := AuditContext{Actor: "tester"}
@@ -45,8 +46,11 @@ func TestApplyTenantConfigWritesEveryInstance(t *testing.T) {
 		if readErr != nil {
 			t.Fatalf("read %s config: %v", got.Username, readErr)
 		}
-		if !strings.Contains(string(data), "page_size: 42") {
-			t.Fatalf("%s config missing the pushed value:\n%s", got.Username, data)
+		if strings.Contains(string(data), "page_size: 42") {
+			t.Fatalf("%s config should not receive enterprise entries from the platform:\n%s", got.Username, data)
+		}
+		if !strings.Contains(string(data), "port:") {
+			t.Fatalf("%s config missing local fields:\n%s", got.Username, data)
 		}
 	}
 	// The push restarts each instance, so every tenant must have been audited.
@@ -152,8 +156,11 @@ func TestApplyTenantConfigMarksPartialWhenOneInstanceFails(t *testing.T) {
 	if readErr != nil {
 		t.Fatalf("healthy instance was not updated: %v", readErr)
 	}
-	if !strings.Contains(string(raw), "page_size: 7") {
-		t.Fatalf("healthy instance kept the old config:\n%s", raw)
+	if !strings.Contains(string(raw), "port:") {
+		t.Fatalf("healthy instance was not rewritten:\n%s", raw)
+	}
+	if strings.Contains(string(raw), "page_size: 7") {
+		t.Fatalf("healthy instance should not receive enterprise entries:\n%s", raw)
 	}
 }
 

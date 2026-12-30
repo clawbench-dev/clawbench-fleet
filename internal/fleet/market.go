@@ -32,6 +32,11 @@ const (
 	maxMarketArchiveFiles = 5000
 	maxMarketArchiveBytes = 200 << 20
 	maxMarketMetaBytes    = 1 << 20
+
+	schemeHTTP  = "http"
+	schemeHTTPS = "https"
+	// defaultMarketVersion is what a package without a version field gets.
+	defaultMarketVersion = "1.0.0"
 )
 
 var (
@@ -53,9 +58,9 @@ func (s *Service) MarketBaseURL() string {
 	if err != nil || port == "" {
 		return "http://" + net.JoinHostPort(loopbackIPv4, "30000")
 	}
-	scheme := "http"
+	scheme := schemeHTTP
 	if strings.TrimSpace(s.Cfg.TLS.CertDir) != "" {
-		scheme = "https"
+		scheme = schemeHTTPS
 	}
 	switch host {
 	case "", "0.0.0.0":
@@ -68,20 +73,38 @@ func (s *Service) MarketBaseURL() string {
 
 // MarketSourceURLs returns the market source address per kind.
 func (s *Service) MarketSourceURLs() map[string]string {
-	base := s.MarketBaseURL()
+	return marketSourceURLsWithBase(s.MarketBaseURL())
+}
+
+// HostedMarketSourceURLs is the URL set served to nodes through the config
+// center bootstrap. Unlike same-host tenants, external nodes cannot reach
+// loopback, so the config center's public URL wins over the loopback fallback.
+func (s *Service) HostedMarketSourceURLs() map[string]string {
+	if base := strings.TrimSpace(s.Cfg.Market.BaseURL); base != "" {
+		return marketSourceURLsWithBase(strings.TrimRight(base, "/"))
+	}
+	if st := s.Settings(); strings.TrimSpace(st.ConfigCenterPublicURL) != "" {
+		return marketSourceURLsWithBase(strings.TrimRight(strings.TrimSpace(st.ConfigCenterPublicURL), "/"))
+	}
+	return s.MarketSourceURLs()
+}
+
+func marketSourceURLsWithBase(base string) map[string]string {
 	return map[string]string{
-		domain.MarketKindApps:   base + "/market/apps/index.json",
-		domain.MarketKindSkills: base + "/market/skills/index.json",
-		domain.MarketKindMCP:    base + "/market/mcp",
+		domain.MarketKindApps:      base + "/market/apps/index.json",
+		domain.MarketKindSkills:    base + "/market/skills/index.json",
+		domain.MarketKindMCP:       base + "/market/mcp",
+		domain.MarketKindWorkflows: base + "/market/workflows/index.json",
 	}
 }
 
 // MarketSourceTypes returns the Clawbench source type per kind.
 func MarketSourceTypes() map[string]string {
 	return map[string]string{
-		domain.MarketKindApps:   "clawbench-app-index",
-		domain.MarketKindSkills: "clawbench-skill-index",
-		domain.MarketKindMCP:    "mcp-registry",
+		domain.MarketKindApps:      "clawbench-app-index",
+		domain.MarketKindSkills:    "clawbench-skill-index",
+		domain.MarketKindMCP:       "mcp-registry",
+		domain.MarketKindWorkflows: "clawbench-workflow-index",
 	}
 }
 
@@ -93,14 +116,17 @@ func (s *Service) MarketDir() string {
 // applyMarketSources merges the platform's own market source into a tenant's
 // config, preserving any sources the tenant added by hand.
 func (s *Service) applyMarketSources(cfg map[string]any) {
+	s.applyMarketSourcesWithURLs(cfg, s.MarketSourceURLs())
+}
+
+func (s *Service) applyMarketSourcesWithURLs(cfg map[string]any, urls map[string]string) {
 	markets, ok := cfg["markets"].(map[string]any)
 	if !ok {
 		markets = map[string]any{}
 		cfg["markets"] = markets
 	}
-	urls := s.MarketSourceURLs()
 	types := MarketSourceTypes()
-	for _, kind := range []string{domain.MarketKindApps, domain.MarketKindSkills, domain.MarketKindMCP} {
+	for _, kind := range domain.MarketKinds {
 		kc, ok := markets[kind].(map[string]any)
 		if !ok {
 			kc = map[string]any{}
@@ -189,7 +215,7 @@ func (s *Service) MarketItemDetail(kind, id string) (*domain.MarketItem, error) 
 
 // UploadMarketPackage validates and stores an app or skill zip package.
 func (s *Service) UploadMarketPackage(kind string, src io.Reader, filename, versionOverride string) (*domain.MarketItem, error) {
-	if kind != domain.MarketKindApps && kind != domain.MarketKindSkills {
+	if !marketPackageKind(kind) {
 		return nil, fmt.Errorf("这种资源不支持上传安装包：%s", kind)
 	}
 	tmpPath, sum, size, err := s.writeUploadTemp(src)
@@ -198,14 +224,14 @@ func (s *Service) UploadMarketPackage(kind string, src io.Reader, filename, vers
 	}
 	defer func() { _ = os.Remove(tmpPath) }()
 
-	item, caps, err := parseUploadedPackage(kind, tmpPath, filename, versionOverride)
+	item, caps, preview, err := parseUploadedPackage(kind, tmpPath, filename, versionOverride)
 	if err != nil {
 		return nil, err
 	}
 	if err := validateMarketVersion(item.Version); err != nil {
 		return nil, err
 	}
-	return s.storeUploadedPackage(kind, item, caps, sum, size, tmpPath)
+	return s.storeUploadedPackage(kind, item, caps, preview, sum, size, tmpPath)
 }
 
 func (s *Service) writeUploadTemp(src io.Reader) (path, sum string, size int64, err error) {
@@ -240,12 +266,17 @@ func (s *Service) writeUploadTemp(src io.Reader) (path, sum string, size int64, 
 	return path, hex.EncodeToString(h.Sum(nil)), n, nil
 }
 
-func parseUploadedPackage(kind, path, filename, versionOverride string) (domain.MarketItem, []string, error) {
-	if kind == domain.MarketKindApps {
+func parseUploadedPackage(kind, path, filename, versionOverride string) (domain.MarketItem, []string, json.RawMessage, error) {
+	switch kind {
+	case domain.MarketKindApps:
 		return validateAppPackage(path)
+	case domain.MarketKindWorkflows:
+		item, preview, err := validateWorkflowPackage(path, filename, versionOverride)
+		return item, nil, preview, err
+	default:
+		item, preview, err := validateSkillPackage(path, filename, versionOverride)
+		return item, nil, preview, err
 	}
-	item, err := validateSkillPackage(path, filename, versionOverride)
-	return item, nil, err
 }
 
 func randomSuffix() string {
@@ -256,7 +287,7 @@ func randomSuffix() string {
 	return hex.EncodeToString(b[:])
 }
 
-func (s *Service) storeUploadedPackage(kind string, item domain.MarketItem, caps []string, sum string, size int64, tmpPath string) (*domain.MarketItem, error) {
+func (s *Service) storeUploadedPackage(kind string, item domain.MarketItem, caps []string, preview json.RawMessage, sum string, size int64, tmpPath string) (*domain.MarketItem, error) {
 	if _, err := s.Store.GetMarketVersion(kind, item.ID, item.Version); err == nil {
 		return nil, fmt.Errorf("版本 %s 已存在，请修改版本号后再上传", item.Version)
 	} else if !errors.Is(err, store.ErrNotFound) {
@@ -276,6 +307,7 @@ func (s *Service) storeUploadedPackage(kind string, item domain.MarketItem, caps
 		SHA256:       sum,
 		SizeBytes:    size,
 		Capabilities: caps,
+		Preview:      preview,
 		FilePath:     rel,
 	}
 	if err := s.Store.SaveMarketVersion(item, ver); err != nil {
@@ -290,39 +322,10 @@ func (s *Service) storeUploadedPackage(kind string, item domain.MarketItem, caps
 
 // SaveMarketMCP validates and stores one MCP server.json definition.
 func (s *Service) SaveMarketMCP(raw []byte) (*domain.MarketItem, error) {
-	if strings.TrimSpace(string(raw)) == "" {
-		return nil, errors.New("请填写 MCP 定义")
-	}
-	var doc map[string]any
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil, fmt.Errorf("MCP 定义不是合法的 JSON：%w", err)
-	}
-	if doc == nil {
-		return nil, errors.New("MCP 定义必须是一个 JSON 对象")
-	}
-	var server mcpServerDoc
-	if err := json.Unmarshal(raw, &server); err != nil {
-		return nil, fmt.Errorf("MCP 定义格式不正确：%w", err)
-	}
-	name := strings.TrimSpace(server.Name)
-	if err := validateMCPName(name); err != nil {
+	doc, server, name, err := s.parseMarketMCP(raw)
+	if err != nil {
 		return nil, err
 	}
-	if server.Version == "" {
-		server.Version = "1.0.0"
-	}
-	if err := validateMarketVersion(server.Version); err != nil {
-		return nil, err
-	}
-	if err := validateMCPInstallable(server.Remotes, server.Packages); err != nil {
-		return nil, err
-	}
-	if _, err := s.Store.GetMarketVersion(domain.MarketKindMCP, name, server.Version); err == nil {
-		return nil, fmt.Errorf("版本 %s 已存在，请修改 version 后再保存", server.Version)
-	} else if !errors.Is(err, store.ErrNotFound) {
-		return nil, err
-	}
-
 	doc["version"] = server.Version
 	encoded, err := json.Marshal(doc)
 	if err != nil {
@@ -341,9 +344,14 @@ func (s *Service) SaveMarketMCP(raw []byte) (*domain.MarketItem, error) {
 		Version:     server.Version,
 		Categories:  []string{},
 	}
+	preview, err := json.Marshal(MCPPreview{Kind: domain.MarketKindMCP, Server: encoded})
+	if err != nil {
+		return nil, fmt.Errorf("MCP 定义格式不正确：%w", err)
+	}
 	ver := domain.MarketVersion{
 		Version:  server.Version,
 		Server:   string(encoded),
+		Preview:  preview,
 		FilePath: "",
 	}
 	if err := s.Store.SaveMarketVersion(item, ver); err != nil {
@@ -353,6 +361,44 @@ func (s *Service) SaveMarketMCP(raw []byte) (*domain.MarketItem, error) {
 		return nil, err
 	}
 	return s.Store.GetMarketItem(domain.MarketKindMCP, name)
+}
+
+// parseMarketMCP parses and validates an MCP definition, returning the raw
+// document (for re-encoding), the typed server block and the trimmed name.
+func (s *Service) parseMarketMCP(raw []byte) (map[string]any, mcpServerDoc, string, error) {
+	if strings.TrimSpace(string(raw)) == "" {
+		return nil, mcpServerDoc{}, "", errors.New("请填写 MCP 定义")
+	}
+	var doc map[string]any
+	if err := json.Unmarshal(raw, &doc); err != nil {
+		return nil, mcpServerDoc{}, "", fmt.Errorf("MCP 定义不是合法的 JSON：%w", err)
+	}
+	if doc == nil {
+		return nil, mcpServerDoc{}, "", errors.New("MCP 定义必须是一个 JSON 对象")
+	}
+	var server mcpServerDoc
+	if err := json.Unmarshal(raw, &server); err != nil {
+		return nil, mcpServerDoc{}, "", fmt.Errorf("MCP 定义格式不正确：%w", err)
+	}
+	name := strings.TrimSpace(server.Name)
+	if err := validateMCPName(name); err != nil {
+		return nil, mcpServerDoc{}, "", err
+	}
+	if server.Version == "" {
+		server.Version = defaultMarketVersion
+	}
+	if err := validateMarketVersion(server.Version); err != nil {
+		return nil, mcpServerDoc{}, "", err
+	}
+	if err := validateMCPInstallable(server.Remotes, server.Packages); err != nil {
+		return nil, mcpServerDoc{}, "", err
+	}
+	if _, err := s.Store.GetMarketVersion(domain.MarketKindMCP, name, server.Version); err == nil {
+		return nil, mcpServerDoc{}, "", fmt.Errorf("版本 %s 已存在，请修改 version 后再保存", server.Version)
+	} else if !errors.Is(err, store.ErrNotFound) {
+		return nil, mcpServerDoc{}, "", err
+	}
+	return doc, server, name, nil
 }
 
 // DeleteMarketItem removes an item and every stored package file.
@@ -410,9 +456,16 @@ func (s *Service) GetMarketDownload(kind, id, version string) (*MarketDownload, 
 	return &MarketDownload{Path: p, Filename: id + "-" + v.Version + ".zip"}, nil
 }
 
+// RecordMarketDownload bumps the download counter of one item (the latest
+// version's package was fetched). Best effort: a failed count never breaks
+// the download itself.
+func (s *Service) RecordMarketDownload(kind, id string) {
+	_ = s.Store.AddMarketDownload(kind, id)
+}
+
 // GetMarketPackage resolves a public package download URL.
 func (s *Service) GetMarketPackage(kind, id, version string) (string, error) {
-	if kind != domain.MarketKindApps && kind != domain.MarketKindSkills {
+	if !marketPackageKind(kind) {
 		return "", errors.New("这种资源没有安装包")
 	}
 	v, err := s.Store.GetMarketVersion(kind, id, version)
@@ -442,7 +495,18 @@ func (s *Service) safeMarketPath(rel string) (string, bool) {
 }
 
 func validMarketKind(kind string) bool {
-	return kind == domain.MarketKindApps || kind == domain.MarketKindSkills || kind == domain.MarketKindMCP
+	for _, k := range domain.MarketKinds {
+		if k == kind {
+			return true
+		}
+	}
+	return false
+}
+
+// marketPackageKind reports whether a kind is uploaded as a zip package (as
+// opposed to MCP, which is a JSON definition).
+func marketPackageKind(kind string) bool {
+	return kind == domain.MarketKindApps || kind == domain.MarketKindSkills || kind == domain.MarketKindWorkflows
 }
 
 func validateMarketVersion(v string) error {
@@ -488,7 +552,7 @@ func validateMCPInstallable(remotes []mcpRemote, packages []mcpPackage) error {
 			return fmt.Errorf("不支持的远程连接方式 %q（只支持 streamable-http 或 sse）", r.Type)
 		}
 		u, err := url.Parse(strings.TrimSpace(r.URL))
-		if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		if err != nil || (u.Scheme != schemeHTTP && u.Scheme != schemeHTTPS) || u.Host == "" {
 			return fmt.Errorf("远程地址 %q 不合法", r.URL)
 		}
 	}
@@ -589,7 +653,7 @@ func safeArchivePath(name string) bool {
 	return true
 }
 
-func (l *archiveLayout) readFile(rel string, limit int64) ([]byte, error) {
+func (l *archiveLayout) readFile(rel string) ([]byte, error) {
 	f, ok := l.files[rel]
 	if !ok && len(l.topDirs) == 1 {
 		for dir := range l.topDirs {
@@ -599,7 +663,7 @@ func (l *archiveLayout) readFile(rel string, limit int64) ([]byte, error) {
 	if !ok {
 		return nil, fmt.Errorf("压缩包里缺少 %s", rel)
 	}
-	if limit < 0 || f.UncompressedSize64 > uint64(limit) {
+	if f.UncompressedSize64 > uint64(maxMarketMetaBytes) {
 		return nil, fmt.Errorf("%s 太大", rel)
 	}
 	rc, err := f.Open()
@@ -607,52 +671,48 @@ func (l *archiveLayout) readFile(rel string, limit int64) ([]byte, error) {
 		return nil, fmt.Errorf("读取 %s 失败：%w", rel, err)
 	}
 	defer func() { _ = rc.Close() }()
-	data, err := io.ReadAll(io.LimitReader(rc, limit+1))
+	data, err := io.ReadAll(io.LimitReader(rc, maxMarketMetaBytes+1))
 	if err != nil {
 		return nil, fmt.Errorf("读取 %s 失败：%w", rel, err)
 	}
-	if int64(len(data)) > limit {
+	if len(data) > maxMarketMetaBytes {
 		return nil, fmt.Errorf("%s 太大", rel)
 	}
 	return data, nil
 }
 
-func validateAppPackage(path string) (domain.MarketItem, []string, error) {
+func validateAppPackage(path string) (domain.MarketItem, []string, json.RawMessage, error) {
 	layout, zr, err := inspectArchive(path)
 	if err != nil {
-		return domain.MarketItem{}, nil, err
+		return domain.MarketItem{}, nil, nil, err
 	}
 	defer func() { _ = zr.Close() }()
-	raw, err := layout.readFile("manifest.json", maxMarketMetaBytes)
+	raw, err := layout.readFile("manifest.json")
 	if err != nil {
-		return domain.MarketItem{}, nil, errors.New("压缩包里没有 manifest.json，不是一个应用包")
+		return domain.MarketItem{}, nil, nil, errors.New("压缩包里没有 manifest.json，不是一个应用包")
 	}
-	var m struct {
-		ID           string   `json:"id"`
-		Name         string   `json:"name"`
-		Kind         string   `json:"kind"`
-		Description  string   `json:"description"`
-		Version      string   `json:"version"`
-		Author       string   `json:"author"`
-		Capabilities []string `json:"capabilities"`
-	}
-	if err := json.Unmarshal(raw, &m); err != nil {
-		return domain.MarketItem{}, nil, fmt.Errorf("manifest.json 格式不正确：%w", err)
+	var m appManifestPreview
+	if uErr := json.Unmarshal(raw, &m); uErr != nil {
+		return domain.MarketItem{}, nil, nil, fmt.Errorf("manifest.json 格式不正确：%w", uErr)
 	}
 	if !marketAppIDRe.MatchString(m.ID) {
-		return domain.MarketItem{}, nil, fmt.Errorf("应用 id %q 不合法（只能用小写字母、数字和短横线）", m.ID)
+		return domain.MarketItem{}, nil, nil, fmt.Errorf("应用 id %q 不合法（只能用小写字母、数字和短横线）", m.ID)
 	}
 	if m.Kind != "" && m.Kind != "hosted" && m.Kind != "frontend" {
-		return domain.MarketItem{}, nil, fmt.Errorf("应用形态 %q 不支持（只支持 hosted 或 frontend）", m.Kind)
+		return domain.MarketItem{}, nil, nil, fmt.Errorf("应用形态 %q 不支持（只支持 hosted 或 frontend）", m.Kind)
 	}
 	if strings.TrimSpace(m.Name) == "" {
 		m.Name = m.ID
 	}
 	if m.Version == "" {
-		m.Version = "1.0.0"
+		m.Version = defaultMarketVersion
 	}
 	if m.Capabilities == nil {
 		m.Capabilities = []string{}
+	}
+	preview, err := buildAppPreview(layout, m)
+	if err != nil {
+		return domain.MarketItem{}, nil, nil, err
 	}
 	return domain.MarketItem{
 		ID:           m.ID,
@@ -662,18 +722,18 @@ func validateAppPackage(path string) (domain.MarketItem, []string, error) {
 		Version:      m.Version,
 		Capabilities: m.Capabilities,
 		Categories:   []string{},
-	}, m.Capabilities, nil
+	}, m.Capabilities, preview, nil
 }
 
-func validateSkillPackage(path, filename, versionOverride string) (domain.MarketItem, error) {
+func validateSkillPackage(path, filename, versionOverride string) (domain.MarketItem, json.RawMessage, error) {
 	layout, zr, err := inspectArchive(path)
 	if err != nil {
-		return domain.MarketItem{}, err
+		return domain.MarketItem{}, nil, err
 	}
 	defer func() { _ = zr.Close() }()
-	raw, err := layout.readFile("SKILL.md", maxMarketMetaBytes)
+	raw, err := layout.readFile("SKILL.md")
 	if err != nil {
-		return domain.MarketItem{}, errors.New("压缩包里没有 SKILL.md，不是一个技能包")
+		return domain.MarketItem{}, nil, errors.New("压缩包里没有 SKILL.md，不是一个技能包")
 	}
 	fm := parseSkillFrontmatter(string(raw))
 	name := fm["name"]
@@ -687,14 +747,18 @@ func validateSkillPackage(path, filename, versionOverride string) (domain.Market
 		name = slugifySkillName(base)
 	}
 	if !marketSkillID.MatchString(name) {
-		return domain.MarketItem{}, fmt.Errorf("技能名称 %q 不合法（SKILL.md 的 name 只能用字母、数字、点、下划线和短横线）", name)
+		return domain.MarketItem{}, nil, fmt.Errorf("技能名称 %q 不合法（SKILL.md 的 name 只能用字母、数字、点、下划线和短横线）", name)
 	}
 	version := fm["version"]
 	if version == "" {
 		version = strings.TrimSpace(versionOverride)
 	}
 	if version == "" {
-		version = "1.0.0"
+		version = defaultMarketVersion
+	}
+	preview, err := buildSkillPreview(layout, string(raw))
+	if err != nil {
+		return domain.MarketItem{}, nil, err
 	}
 	return domain.MarketItem{
 		ID:          name,
@@ -702,7 +766,7 @@ func validateSkillPackage(path, filename, versionOverride string) (domain.Market
 		Description: strings.TrimSpace(fm["description"]),
 		Version:     version,
 		Categories:  []string{},
-	}, nil
+	}, preview, nil
 }
 
 func parseSkillFrontmatter(content string) map[string]string {

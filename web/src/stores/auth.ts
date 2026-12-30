@@ -1,6 +1,7 @@
 import { reactive } from 'vue'
 import { api } from '../api'
 import type { Admin } from '../types'
+import { resetConfigCenterState } from '../views/settings/configCenterState'
 
 export const auth = reactive<{
   admin: Admin | null
@@ -9,6 +10,13 @@ export const auth = reactive<{
   admin: null,
   ready: false,
 })
+
+// clearSession drops the current admin and any module-level admin UI state
+// (config center draft/user edits) so the next login starts clean.
+export function clearSession() {
+  auth.admin = null
+  resetConfigCenterState()
+}
 
 export async function loadMe() {
   try {
@@ -23,6 +31,7 @@ export async function loadMe() {
 
 export async function login(username: string, password: string) {
   const res = await api.post<{ admin: Admin }>('/auth/login', { username, password })
+  resetConfigCenterState()
   auth.admin = res.admin
   auth.ready = true
 }
@@ -31,6 +40,6 @@ export async function logout() {
   try {
     await api.post('/auth/logout')
   } finally {
-    auth.admin = null
+    clearSession()
   }
 }

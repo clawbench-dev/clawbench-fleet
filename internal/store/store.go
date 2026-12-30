@@ -225,10 +225,52 @@ func (s *Store) migrate() error {
 			file_path TEXT NOT NULL DEFAULT '',
 			capabilities TEXT NOT NULL DEFAULT '[]',
 			server_json TEXT NOT NULL DEFAULT '',
+			preview_json TEXT NOT NULL DEFAULT '',
 			uploaded_at TEXT NOT NULL,
 			UNIQUE (kind, item_id, version)
 		)`,
 		`CREATE INDEX IF NOT EXISTS idx_market_versions_item ON market_versions(kind, item_id, id DESC)`,
+		`CREATE TABLE IF NOT EXISTS config_center_draft (
+			id INTEGER PRIMARY KEY CHECK (id = 1),
+			config_json TEXT NOT NULL DEFAULT '{}',
+			updated_at TEXT NOT NULL DEFAULT ''
+		)`,
+		`CREATE TABLE IF NOT EXISTS config_center_versions (
+			id INTEGER PRIMARY KEY AUTOINCREMENT,
+			version INTEGER NOT NULL UNIQUE,
+			config_json TEXT NOT NULL DEFAULT '{}',
+			published_at TEXT NOT NULL,
+			published_by TEXT NOT NULL DEFAULT '',
+			note TEXT NOT NULL DEFAULT ''
+		)`,
+		`CREATE TABLE IF NOT EXISTS config_center_user_configs (
+			identity TEXT PRIMARY KEY,
+			config_json TEXT NOT NULL DEFAULT '{}',
+			updated_at TEXT NOT NULL DEFAULT ''
+		)`,
+		`CREATE TABLE IF NOT EXISTS config_center_user_profiles (
+			identity TEXT PRIMARY KEY,
+			username TEXT NOT NULL DEFAULT '',
+			display_name TEXT NOT NULL DEFAULT '',
+			email TEXT NOT NULL DEFAULT '',
+			department TEXT NOT NULL DEFAULT '',
+			employee_id TEXT NOT NULL DEFAULT '',
+			title TEXT NOT NULL DEFAULT '',
+			source TEXT NOT NULL DEFAULT '',
+			verified_at TEXT NOT NULL DEFAULT '',
+			updated_at TEXT NOT NULL DEFAULT ''
+		)`,
+		`CREATE TABLE IF NOT EXISTS config_center_instances (
+			instance_id TEXT PRIMARY KEY,
+			name TEXT NOT NULL DEFAULT '',
+			hostname TEXT NOT NULL DEFAULT '',
+			version TEXT NOT NULL DEFAULT '',
+			applied_config_version INTEGER NOT NULL DEFAULT 0,
+			token_hash TEXT NOT NULL DEFAULT '',
+			first_seen_at TEXT NOT NULL DEFAULT '',
+			last_seen_at TEXT NOT NULL DEFAULT '',
+			meta_json TEXT NOT NULL DEFAULT '{}'
+		)`,
 	}
 	for _, stmt := range stmts {
 		if _, err := s.db.Exec(stmt); err != nil {
@@ -279,6 +321,14 @@ func (s *Store) migrate() error {
 		WHERE version_target LIKE 'v%' AND EXISTS (
 			SELECT 1 FROM versions v WHERE v.version = substr(tenants.version_target, 2)
 		)`); err != nil {
+		return fmt.Errorf("migrate: %w", err)
+	}
+	// Databases created before the market preview / download counter existed
+	// need the columns added: the parsed package summary and the download count.
+	if err := s.addColumnIfMissing("market_versions", "preview_json", "TEXT NOT NULL DEFAULT ''"); err != nil {
+		return fmt.Errorf("migrate: %w", err)
+	}
+	if err := s.addColumnIfMissing("market_items", "downloads", "INTEGER NOT NULL DEFAULT 0"); err != nil {
 		return fmt.Errorf("migrate: %w", err)
 	}
 	return nil

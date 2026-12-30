@@ -72,6 +72,9 @@ type ClawbenchConfig struct {
 	// NpmPackage is the wrapper package published to npm. The actual binary
 	// comes from the per-platform package it depends on.
 	NpmPackage string `yaml:"npm_package"`
+	// SelfNpmPackage is the package the platform itself is published as, used
+	// by the "upgrade the platform from npm" button.
+	SelfNpmPackage string `yaml:"self_npm_package"`
 	// NpmRegistry overrides the default registry, e.g. an intranet mirror.
 	NpmRegistry string `yaml:"npm_registry"`
 }
@@ -128,6 +131,7 @@ func Default() Config {
 			DiskWarnGB:       5,
 			DiskQuotaGB:      0,
 			NpmPackage:       "@xulongzhe/clawbench",
+			SelfNpmPackage:   "@xulongzhe/clawbench-fleet",
 		},
 		Backup:    BackupConfig{Enabled: true, Hour: 3, RetentionDays: 7},
 		Trash:     TrashConfig{RetentionDays: 30},
@@ -216,17 +220,32 @@ func (c *Config) normalizeClawbench() error {
 	if err := validateDefaultQuota(c.Clawbench.DefaultCPUQuota, c.Clawbench.DefaultMemoryMax, c.Clawbench.DefaultTasksMax); err != nil {
 		return err
 	}
-	if strings.TrimSpace(c.Clawbench.NpmPackage) == "" {
-		c.Clawbench.NpmPackage = "@xulongzhe/clawbench"
-	}
-	if !strings.Contains(c.Clawbench.NpmPackage, "/") {
-		return fmt.Errorf("npm_package %q 必须是 @scope/name 形式", c.Clawbench.NpmPackage)
+	if err := normalizeNpmPackages(c); err != nil {
+		return err
 	}
 	if c.Clawbench.DiskQuotaGB < 0 {
 		return fmt.Errorf("disk_quota_gb must not be negative")
 	}
 	if c.Backup.Hour < 0 || c.Backup.Hour > 23 {
 		return fmt.Errorf("backup.hour must be 0-23, got %d", c.Backup.Hour)
+	}
+	return nil
+}
+
+// normalizeNpmPackages fills the two npm package names (Clawbench instances
+// and the platform itself) and rejects an unscoped one.
+func normalizeNpmPackages(c *Config) error {
+	if strings.TrimSpace(c.Clawbench.NpmPackage) == "" {
+		c.Clawbench.NpmPackage = "@xulongzhe/clawbench"
+	}
+	if !strings.Contains(c.Clawbench.NpmPackage, "/") {
+		return fmt.Errorf("npm_package %q 必须是 @scope/name 形式", c.Clawbench.NpmPackage)
+	}
+	if strings.TrimSpace(c.Clawbench.SelfNpmPackage) == "" {
+		c.Clawbench.SelfNpmPackage = "@xulongzhe/clawbench-fleet"
+	}
+	if !strings.Contains(c.Clawbench.SelfNpmPackage, "/") {
+		return fmt.Errorf("self_npm_package %q 必须是 @scope/name 形式", c.Clawbench.SelfNpmPackage)
 	}
 	return nil
 }

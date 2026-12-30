@@ -15,3 +15,6 @@ coverage*.out
 *.log
 .DS_Store
 /dist/
+
+# node_modules 链接（worktree 借用主工作区依赖）
+/web/node_modules

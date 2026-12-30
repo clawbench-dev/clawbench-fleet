@@ -48,12 +48,7 @@ async function confirm() {
   error.value = ''
   starting.value = true
   try {
-    // A config push writes the unified config into every instance, so an edit
-    // pending in that group has to be saved too — even when this dialog was
-    // opened from another group. Saving is skipped when nothing changed, so
-    // pressing the button twice does not write the same settings again.
     const toSave: GroupKey[] = [props.group]
-    if (props.kind === 'config' && props.group !== 'config') toSave.push('config')
     for (const key of toSave) {
       if (!groupDirty(key)) continue
       const saveErr = await saveGroup(key, { quiet: true })

@@ -359,15 +359,22 @@ func TestApplyMarketSourcesPreservesTenantSources(t *testing.T) {
 		t.Fatalf("skills sources = %+v", skills["sources"])
 	}
 
-	// A tenant config written by the platform carries the three sources.
+	// Hosted sources now ride along with the config center response instead of
+	// being written into the tenant's config.yaml (Clawbench pulls them).
 	alice := createRunning(t, svc, "alice")
 	data, err := os.ReadFile(svc.tenantConfigPath(alice))
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"clawbench-app-index", "clawbench-skill-index", "mcp-registry", "/market/apps/index.json"} {
-		if !strings.Contains(string(data), want) {
-			t.Fatalf("tenant config missing %q:\n%s", want, data)
+	if strings.Contains(string(data), "markets") {
+		t.Fatalf("tenant config must not carry enterprise markets anymore:\n%s", data)
+	}
+	served := map[string]any{}
+	svc.MergeHostedMarkets(served)
+	servedMarkets := mustMarketMap(t, served["markets"])
+	for _, kind := range []string{domain.MarketKindApps, domain.MarketKindSkills, domain.MarketKindMCP} {
+		if len(mustMarketSlice(t, mustMarketMap(t, servedMarkets[kind])["sources"])) != 1 {
+			t.Fatalf("served markets missing %s: %+v", kind, servedMarkets)
 		}
 	}
 	if _, err := os.Stat(filepath.Join(svc.MarketDir(), "tmp")); !os.IsNotExist(err) {

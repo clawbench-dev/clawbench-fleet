@@ -12,6 +12,7 @@ import (
 	"math"
 	"net"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -210,7 +211,76 @@ func validateSettings(s domain.Settings) error {
 	if err := validateTLS(s); err != nil {
 		return err
 	}
+	if err := validateConfigCenterSettings(s); err != nil {
+		return err
+	}
 	return validateRetentionSettings(s)
+}
+
+func validateConfigCenterSettings(s domain.Settings) error {
+	if s.HostConfigCenter {
+		if err := validateReachableURL(s.ConfigCenterPublicURL); err != nil {
+			return fmt.Errorf("企业配置中心对外地址不合法：%w", err)
+		}
+	}
+	if strings.TrimSpace(s.TenantConfigCenterURL) != "" {
+		if err := validateReachableURL(s.TenantConfigCenterURL); err != nil {
+			return fmt.Errorf("给纳管节点下发的配置中心地址不合法：%w", err)
+		}
+	}
+	return nil
+}
+
+// validateReachableURL requires an http(s) URL whose host is not loopback or
+// unspecified: both employee browsers (OIDC redirect) and other nodes must be
+// able to reach the config center, so 127.0.0.1/localhost/0.0.0.0 would
+// silently break them. Non-standard numeric hosts (decimal, hex, octal, short
+// forms like 127.1) are rejected too — resolvers accept them, so checking only
+// the textual "127." prefix is not enough.
+func validateReachableURL(raw string) error {
+	raw = strings.TrimSpace(raw)
+	if raw == "" {
+		return errors.New("不能为空")
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != schemeHTTP && u.Scheme != schemeHTTPS) || u.Host == "" {
+		return errors.New("必须是 http:// 或 https:// 开头的地址")
+	}
+	host := strings.ToLower(u.Hostname())
+	host = strings.TrimSuffix(host, ".")
+	if host == "" || host == "localhost" || strings.HasSuffix(host, ".localhost") {
+		return errors.New("不能填本机回环地址，节点和员工浏览器都要能访问到")
+	}
+	if ip := net.ParseIP(host); ip != nil {
+		if ip.IsLoopback() || ip.IsUnspecified() {
+			return errors.New("不能填本机回环或未指定地址（如 127.0.0.1、0.0.0.0、::），节点和员工浏览器都要能访问到")
+		}
+		return nil
+	}
+	if looksNumericHost(host) {
+		return errors.New("不能填数字形式的本机地址，请填节点和员工浏览器能访问到的主机名或 IP")
+	}
+	return nil
+}
+
+// looksNumericHost reports whether every dot-separated label parses as a
+// number (decimal, 0x hex, or 0 octal). Such hosts are interpreted by
+// resolvers as IPv4 addresses, so they can spell loopback/unspecified without
+// looking like it.
+func looksNumericHost(host string) bool {
+	parts := strings.Split(host, ".")
+	if len(parts) == 0 {
+		return false
+	}
+	for _, p := range parts {
+		if p == "" {
+			return false
+		}
+		if _, err := strconv.ParseUint(p, 0, 64); err != nil {
+			return false
+		}
+	}
+	return true
 }
 
 func validateTLS(s domain.Settings) error {
@@ -229,12 +299,17 @@ var configKeyRe = regexp.MustCompile(`^[a-z][a-z0-9_]*(\.[a-z][a-z0-9_]*)*$`)
 // generic key/value table would fight with port changes, password resets and
 // the certificate distribution.
 var reservedConfigKeys = map[string]bool{
-	"port":                 true,
-	"host":                 true,
-	"password":             true,
-	"tls.cert_dir":         true,
-	"port_forward":         true,
-	"port_forward.enabled": true,
+	"port":                       true,
+	"host":                       true,
+	"password":                   true,
+	"tls.cert_dir":               true,
+	"port_forward":               true,
+	"port_forward.enabled":       true,
+	"config_center":              true,
+	"config_center.url":          true,
+	"config_center.last_sync_at": true,
+	"config_center.last_version": true,
+	"config_center.last_error":   true,
 }
 
 func validateTenantConfig(entries []domain.ConfigEntry) error {
@@ -344,6 +419,19 @@ func (s *Service) TenantConfig() []domain.ConfigEntry {
 	out := make([]domain.ConfigEntry, len(s.tenantConfig))
 	copy(out, s.tenantConfig)
 	return out
+}
+
+// RefreshTenantConfig reloads the legacy unified-config cache from the store
+// without writing anything (used after a runtime migration).
+func (s *Service) RefreshTenantConfig() error {
+	entries, err := s.Store.LoadTenantConfig()
+	if err != nil {
+		return err
+	}
+	s.configMu.Lock()
+	s.tenantConfig = entries
+	s.configMu.Unlock()
+	return nil
 }
 
 // UpdateTenantConfig validates and saves the unified config. Nothing is pushed
@@ -538,45 +626,30 @@ func (s *Service) writeTenantConfig(t *domain.Tenant, password string) error {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return err
 	}
+	// Share the config lock with Clawbench (internal/cfgwrite): the instance
+	// writes enterprise fields from the config center while the platform
+	// writes local fields, and an unlocked read-modify-write would drop one
+	// side's changes. Take it before any root chown/write so a tenant-controlled
+	// symlinked config directory is rejected first.
+	unlock, lockErr := s.lockTenantConfig(t)
+	if lockErr != nil {
+		return lockErr
+	}
+	defer unlock()
 	if err := s.ownTenantDataDir(t); err != nil {
 		return err
 	}
 	cfg := readTenantConfig(path)
-	cfg["port"] = t.Port
-	cfg["host"] = "0.0.0.0"
-	if password != "" {
-		cfg["password"] = HashPassword(password)
-	}
-	pf, _ := cfg["port_forward"].(map[string]any)
-	if pf == nil {
-		pf = map[string]any{}
-	}
-	pf["enabled"] = s.Settings().AllowPortForward
-	pf["transport"] = "h2"
-	cfg["port_forward"] = pf
-
+	s.fillLocalTenantConfig(t, cfg, password)
 	// The certificate copy lives next to the tenant's config so the files can
 	// be owned by that tenant. Only point Clawbench at it once it is there.
-	if s.Settings().TLSEnabled {
-		if err := s.distributeCert(t); err != nil {
-			return err
-		}
-		cfg["tls"] = map[string]any{"cert_dir": tenantCertDir(t)}
-	} else if tlsCfg, ok := cfg["tls"].(map[string]any); ok {
-		// Dropping the section is what turns HTTPS back off: Clawbench falls
-		// back to plain HTTP when cert_dir is missing or empty.
-		delete(tlsCfg, "cert_dir")
-		if len(tlsCfg) == 0 {
-			delete(cfg, "tls")
-		}
+	if err := s.applyTenantTLSConfig(t, cfg); err != nil {
+		return err
 	}
 
-	// Unified config last, so it wins over anything already in the file.
-	applyTenantConfigEntries(cfg, s.TenantConfig())
-	// The platform's own market source is merged in after that so every
-	// tenant sees the hosted apps/skills/MCP, without removing sources the
-	// tenant added by hand.
-	s.applyMarketSources(cfg)
+	// Enterprise config (markets, models, SSO, ...) is no longer written here:
+	// it comes from the enterprise config center and is pulled by Clawbench
+	// itself. This function only owns the per-instance local fields above.
 
 	data, err := yamlMarshal(cfg)
 	if err != nil {
@@ -603,6 +676,44 @@ func (s *Service) writeTenantConfig(t *domain.Tenant, password string) error {
 		_ = os.Chown(tmpName, t.UID, t.GID)
 	}
 	return os.Rename(tmpName, path)
+}
+
+// fillLocalTenantConfig writes the fields this platform owns: the port, the
+// listen address, the password and the port-forward block.
+func (s *Service) fillLocalTenantConfig(t *domain.Tenant, cfg map[string]any, password string) {
+	cfg["port"] = t.Port
+	cfg["host"] = "0.0.0.0"
+	if password != "" {
+		cfg["password"] = HashPassword(password)
+	}
+	pf, _ := cfg["port_forward"].(map[string]any)
+	if pf == nil {
+		pf = map[string]any{}
+	}
+	pf["enabled"] = s.Settings().AllowPortForward
+	pf["transport"] = "h2"
+	cfg["port_forward"] = pf
+}
+
+// applyTenantTLSConfig points the instance at the shared certificate copy, or
+// removes the section when TLS is off so Clawbench falls back to plain HTTP.
+func (s *Service) applyTenantTLSConfig(t *domain.Tenant, cfg map[string]any) error {
+	if s.Settings().TLSEnabled {
+		if err := s.distributeCert(t); err != nil {
+			return err
+		}
+		cfg["tls"] = map[string]any{"cert_dir": tenantCertDir(t)}
+		return nil
+	}
+	tlsCfg, ok := cfg["tls"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	delete(tlsCfg, "cert_dir")
+	if len(tlsCfg) == 0 {
+		delete(cfg, "tls")
+	}
+	return nil
 }
 
 // readTenantConfig loads the existing config so unknown keys an operator added
@@ -641,55 +752,6 @@ func (s *Service) ownTenantDataDir(t *domain.Tenant) error {
 // older location.
 func (s *Service) tenantConfigPath(t *domain.Tenant) string {
 	return filepath.Join(t.DataDir, "config", "config.yaml")
-}
-
-// applyTenantConfigEntries writes the platform's key/value table into cfg.
-// Keys are dotted paths ("chat.page_size") and each segment becomes a YAML
-// mapping level, so an operator can set nested settings without a schema.
-func applyTenantConfigEntries(cfg map[string]any, entries []domain.ConfigEntry) {
-	for _, e := range entries {
-		key := strings.TrimSpace(e.Key)
-		if key == "" {
-			continue
-		}
-		setConfigPath(cfg, strings.Split(key, "."), parseConfigValue(e.Value))
-	}
-}
-
-func setConfigPath(cfg map[string]any, path []string, value any) {
-	for i, seg := range path {
-		if i == len(path)-1 {
-			cfg[seg] = value
-			return
-		}
-		next, ok := cfg[seg].(map[string]any)
-		if !ok {
-			// A scalar already sits where a section should be. The platform
-			// value wins, so replace it with a mapping.
-			next = map[string]any{}
-			cfg[seg] = next
-		}
-		cfg = next
-	}
-}
-
-// parseConfigValue keeps numbers and booleans as real YAML types; everything
-// else stays a string. Writing "20" as a string would break Clawbench settings
-// that expect an integer.
-func parseConfigValue(raw string) any {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "true":
-		return true
-	case "false":
-		return false
-	}
-	if n, err := strconv.Atoi(raw); err == nil {
-		return n
-	}
-	if f, err := strconv.ParseFloat(raw, 64); err == nil {
-		return f
-	}
-	return raw
 }
 
 // --- health ---
@@ -736,7 +798,7 @@ func (s *Service) getHealth(ctx context.Context, client *http.Client, rawURL str
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-		if loc, lerr := resp.Location(); lerr == nil && loc.Scheme == "https" && isLoopbackHost(loc.Hostname()) {
+		if loc, lerr := resp.Location(); lerr == nil && loc.Scheme == schemeHTTPS && isLoopbackHost(loc.Hostname()) {
 			return nil, &healthTLSRedirect{url: loc.String()}
 		}
 		return nil, fmt.Errorf("health returned HTTP %d", resp.StatusCode)
@@ -1054,7 +1116,7 @@ Group=%s
 WorkingDirectory=%s
 Environment=HOME=%s
 Environment=PATH=/usr/local/bin:/usr/bin:/bin
-ExecStart=%s --port %d --data-dir %s
+ExecStart=%s --port %d --data-dir %s%s
 Restart=always
 RestartSec=3
 TimeoutStopSec=30
@@ -1067,7 +1129,7 @@ TasksMax=%d
 WantedBy=multi-user.target
 `,
 		t.Username, t.Username, t.Username, t.HomeDir, t.HomeDir,
-		s.binaryPath(t), t.Port, t.DataDir,
+		s.binaryPath(t), t.Port, t.DataDir, s.configCenterArg(),
 		t.CPUQuota, t.MemoryMax, t.TasksMax, noNewPrivileges)
 }
 

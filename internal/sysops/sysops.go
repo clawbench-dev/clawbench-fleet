@@ -185,14 +185,16 @@ func NpmPlatformPackage(pkg string) (string, error) {
 }
 
 // NpmBinaryPath is where the executable ends up after installing pkg into
-// prefix.
+// prefix. The executable is named after the package: @scope/clawbench ships
+// bin/clawbench, @scope/clawbench-fleet ships bin/clawbench-fleet.
 func NpmBinaryPath(prefix, pkg string) (string, error) {
 	platform, err := NpmPlatformPackage(pkg)
 	if err != nil {
 		return "", err
 	}
 	scope, name, _ := strings.Cut(platform, "/")
-	return filepath.Join(prefix, "node_modules", scope, name, "bin", "clawbench"), nil
+	_, base, _ := strings.Cut(pkg, "/")
+	return filepath.Join(prefix, "node_modules", scope, name, "bin", base), nil
 }
 
 // CommandError carries the command line and stderr so the UI can show a useful

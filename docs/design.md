@@ -528,7 +528,8 @@ bob,李四,产品部
 
 平台自身升级（升级平台，不是升级实例）：
 
-- 升级中心多一个「升级平台自身」区块，上传的是 `clawbench-fleet` 自己的二进制，和第 7.10 节升级租户实例完全是两条线，互不影响。
+- 升级中心多一个「升级平台自身」区块，上传的是 `clawbench-fleet` 自己的二进制，或者选一个 npm 上的平台版本（包名 `clawbench.self_npm_package`，默认 `@xulongzhe/clawbench-fleet`），和第 7.10 节升级租户实例完全是两条线，互不影响。
+- 两条路走同一套预检和替换流程：先检查没在 `--dev`、程序路径找得到、systemd 单元已存在、程序目录可写，再从上传文件或 npm 下载目录里读出 `--version`，然后备份 → 原子替换 → 重启。npm 那条路下载到临时目录，取平台包里的 `bin/clawbench-fleet`（文件名跟包名走），用完删掉临时目录。
 - 顺序固定为：写临时文件 → 跑 `--version` 读出上传的版本 → 备份当前程序到 `<程序路径>.bak` → 原子替换 → 重启 `clawbench-fleet.service`。
 - 所有能失败的事都在替换之前：文件不是可运行程序、版本和当前完全一样、程序目录不可写、备份失败，都会直接报错，此时磁盘上的程序一个字节都没变，平台照常运行，可以重试。
 - 替换用的是「先写到同目录临时文件再改名」，任何一步失败都保证目录里仍然有一个能启动的程序，不会出现「装到一半没有二进制」的不可恢复状态。
@@ -649,18 +650,21 @@ WantedBy=multi-user.target
 
 ## 9. 页面设计
 
+导航分三层：顶部横向导航切换大模块（实例管理、企业配置中心、应用中心）；左侧竖栏显示当前模块下的页面；部分页面内部再有一层小导航（如设置页的四组配置）。总览、实例列表、批量导入、升级中心、回收站、审计日志、设置归在「实例管理」下；「应用中心」下的左侧菜单是四个市场：应用市场、Skill 市场、MCP 市场、工作流市场（各自独立一页：上传/批量上传、列表、预览、下载次数、删除）。
+
 | 页面 | 作用 | 关键内容 |
 |---|---|---|
 | 登录 | 管理员登录 | 账号、密码、失败提示 |
 | 总览 | 一眼看全局 | 机器 CPU/内存/磁盘、状态计数、异常列表、最近操作 |
-| 租户列表 | 日常主页面 | 搜索、状态筛选、分页、批量选择、批量启停/重启、扫描并纳管已有实例 |
-| 租户详情 | 单个租户的全部操作 | 地址/端口/版本/状态、启动/停止/重启、重置密码、升级到这个实例的指定版本、配额修改、日志、备份列表、操作记录 |
-| 新建租户 | 单个建号 | 登录名、显示名、备注、配额；成功后弹窗显示地址和初始密码 |
+| 实例管理（原租户列表） | 日常主页面 | 搜索、状态筛选、分页、批量选择、批量启停/重启、扫描并纳管已有实例 |
+| 实例详情（原租户详情） | 单个实例的全部操作 | 地址/端口/版本/状态、启动/停止/重启、重置密码、配额修改、日志、备份列表、操作记录 |
+| 新建实例（原新建租户） | 单个建号 | 登录名、显示名、备注、配额；成功后弹窗显示地址和初始密码 |
+| 企业配置中心 | 企业统一配置与接入情况 | 顶部独立模块，左侧导航分 4 页：配置发布（草稿、发布、版本历史与回滚、OIDC 参数表单）、用户（只读展示企业目录同步来的用户资料，维护按用户的专属配置）、接入实例（心跳报到的实例列表、在线状态、已同步配置版本）、设置（是否充当配置中心、对外地址、下发给纳管节点的地址） |
 | 批量导入 | CSV 导入 | 上传、预览（可导入/有问题）、开始导入、进度、下载成功/失败清单 |
 | 升级中心 | 版本管理 | 最新版本、从 npm 安装、离线上传、已安装版本、试点、批量升级、任务进度；另有「升级平台自身」区块 |
 | 回收站 | 误删恢复 | 已删除租户、占用大小、剩余天数、恢复、强制删除 |
 | 审计日志 | 追责 | 时间、操作人、动作、对象、结果、IP；按条件筛选 |
-| 设置 | 平台配置 | 左侧二级菜单分 6 组：资源与配额、备份与保留、自动升级、对外访问、统一配置（前 4 组走 `PATCH /api/settings` 只提交本组字段，统一配置走 `PUT /api/settings/tenant-config`，各自有自己的保存按钮）、节点接入（开关类，点完立即生效，没有保存按钮）；有未保存改动的组在菜单上挂圆点，刷新/关页会提示。平台信息搬到升级中心，改管理员密码搬到侧边栏账号区 |
+| 设置 | 平台配置 | 左侧二级菜单分 4 组：资源与配额、备份与保留、自动升级、对外访问，每组走 `PATCH /api/settings` 只提交本组字段；有未保存改动的组在菜单上挂圆点，刷新/关页会提示。企业配置中心已独立为一级模块，不再放在设置里；平台信息搬到升级中心，改管理员密码搬到侧边栏账号区 |
 
 界面风格：
 
@@ -719,7 +723,7 @@ WantedBy=multi-user.target
 | GET | `/api/tenants/{id}/metrics` | CPU/内存/进程数/磁盘缓存 |
 | GET | `/api/tenants/{id}/metrics/history` | 用量历史，`range=24h\|7d` |
 | POST | `/api/tenants/{id}/disk/refresh` | 立即统计该租户磁盘占用 |
-| POST | `/api/tenants/{id}/apply-config` | 把统一配置重新下发到该租户 |
+| POST | `/api/tenants/{id}/apply-config` | 把平台管理的本机字段重新下发到该租户 |
 | POST | `/api/tenants/{id}/repair` | 重写配置和 systemd 单元并重启 |
 | POST | `/api/tenants/bulk` | 批量操作，body：`{action, ids}`；action 含 start/stop/restart/quota/reset-password |
 | GET | `/api/tenants/scan` | 扫描本机已有实例，返回可纳管的账号列表，不落库 |
@@ -758,6 +762,8 @@ WantedBy=multi-user.target
 | GET | `/api/upgrades/self` | 平台自身版本、程序路径、是否支持自升级 |
 | POST | `/api/upgrades/self` | 上传平台二进制（multipart），替换并重启平台服务 |
 | POST | `/api/upgrades/self/adopt` | 把手工启动（nohup）的平台写进 systemd、设成开机自启、停掉旧进程并重启；要求配置文件在 `/etc/clawbench-fleet/config.yaml` |
+| GET | `/api/upgrades/self/npm` | npm 上平台自身的版本列表 |
+| POST | `/api/upgrades/self/npm/{version}/upgrade` | 从 npm 下载平台该版本，替换并重启平台服务 |
 
 ### 10.7 任务、审计、设置
 
@@ -767,8 +773,24 @@ WantedBy=multi-user.target
 | GET | `/api/audit` | 审计列表，支持筛选和分页 |
 | GET | `/api/settings` | 平台设置 |
 | PATCH | `/api/settings` | 修改设置 |
-| PUT | `/api/settings/tenant-config` | 保存统一下发到各实例的配置片段 |
-| POST | `/api/settings/apply-config` | 把统一配置下发到所有实例，返回后台任务 |
+| PUT | `/api/settings/tenant-config` | 已下线，返回 410 并提示迁移到企业配置中心 |
+| POST | `/api/settings/apply-config` | 把租户本机字段重新下发到所有实例，返回后台任务 |
+| GET | `/api/config-center/bootstrap` | 公开（内网信任）：返回最新发布的配置及托管市场源，含 OIDC/LDAP 等敏感参数，不鉴权 |
+| GET | `/api/config-center/users/{identity}/config` | 公开（内网信任）：按用户身份返回专属配置，无专属配置时返回空对象 |
+| GET/PUT | `/api/config-center/admin/draft` | 管理端：读/存企业配置草稿（保存前校验） |
+| POST | `/api/config-center/admin/publish` | 管理端：发布新版本，写审计 `configcenter.publish` |
+| GET | `/api/config-center/admin/versions` | 管理端：已发布版本列表 |
+| POST | `/api/config-center/admin/versions/{version}/rollback` | 管理端：以旧版本内容发布新版本（回滚） |
+| GET/PUT/DELETE | `/api/config-center/admin/users/{identity}` | 管理端：查看/保存/删除用户级配置 |
+| GET | `/api/config-center/admin/users` | 管理端：用户级配置列表 |
+| GET | `/api/config-center/admin/meta` | 管理端：配置中心开关、对外地址与当前版本 |
+| POST | `/api/config-center/instances/register` | 公开：实例首次接入注册，返回实例令牌；实例标识已存在返回 409 |
+| POST | `/api/config-center/instances/heartbeat` | 实例令牌鉴权：更新最后心跳时间、程序版本、已同步配置版本和扩展信息 |
+| GET | `/api/config-center/admin/instances` | 管理端：已登记实例列表及在线状态（最后心跳 90 秒内为在线） |
+| DELETE | `/api/config-center/admin/instances/{instance_id}` | 管理端：删除实例登记，实例下次心跳会重新注册 |
+| POST | `/api/config-center/users/{identity}/profile` | 实例令牌鉴权：登录时上报企业目录返回的用户资料快照 |
+| GET | `/api/config-center/users/{identity}/profile` | 公开（内网信任）：按身份读取用户资料，没有记录返回 404 |
+| GET | `/api/config-center/admin/profiles` | 管理端：用户资料列表（只读） |
 | POST | `/api/settings/apply-quota` | 把当前默认资源上限下发到所有实例，返回后台任务 |
 | GET | `/api/settings/cert` | 实例 HTTPS 证书状态（是否存在、覆盖哪些地址、到期时间） |
 | POST | `/api/settings/cert/regenerate` | 重新生成自签证书，失败时保留旧证书 |
@@ -947,6 +969,7 @@ clawbench:
   default_tasks_max: 512
   disk_warn_gb: 5
   npm_package: "@xulongzhe/clawbench"
+  self_npm_package: "@xulongzhe/clawbench-fleet"
   npm_registry: ""
 
 backup:

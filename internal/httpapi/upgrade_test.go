@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -8,6 +9,7 @@ import (
 	"testing"
 
 	"clawbench-fleet/internal/fleet"
+	"clawbench-fleet/internal/sysops"
 )
 
 func TestUpgradeUploadAndJobs(t *testing.T) {
@@ -209,5 +211,72 @@ func TestTenantUpgradeEndpoint(t *testing.T) {
 	}
 	if status := c.json(http.MethodPost, "/api/tenants/99999/upgrade", map[string]any{}, nil); status != http.StatusNotFound {
 		t.Fatalf("missing tenant = %d", status)
+	}
+}
+
+// The platform's own npm catalog and upgrade endpoints. --dev has no unit to
+// restart, so the upgrade must fail loudly; the catalog still lists versions.
+func TestSelfNpmUpgradeEndpoints(t *testing.T) {
+	c, _ := newTestClient(t)
+	var cat struct {
+		Package  string   `json:"package"`
+		Versions []string `json:"versions"`
+		Warning  string   `json:"warning"`
+	}
+	if status := c.json(http.MethodGet, "/api/upgrades/self/npm", nil, &cat); status != http.StatusOK {
+		t.Fatalf("catalog = %d", status)
+	}
+	if cat.Package == "" || len(cat.Versions) == 0 || cat.Warning != "" {
+		t.Fatalf("catalog = %+v", cat)
+	}
+	status, body := c.request(http.MethodPost, "/api/upgrades/self/npm/0.9.0/upgrade", nil)
+	if status != http.StatusBadRequest {
+		t.Fatalf("dev self npm upgrade = %d %s", status, body)
+	}
+	if status, body := c.request(http.MethodPost, "/api/upgrades/self/npm/not a version/upgrade", nil); status != http.StatusBadRequest {
+		t.Fatalf("bad version = %d %s", status, body)
+	}
+}
+
+// selfUpgradeSys makes the platform look installed (systemd) so the success
+// path of the npm self-upgrade can be exercised: the handler writes a 202 with
+// the swap result before the restart.
+type selfUpgradeSys struct {
+	sysops.System
+	restarted int
+}
+
+func (s *selfUpgradeSys) Mode() string { return "systemd" }
+
+func (s *selfUpgradeSys) CheckupVersion(ctx context.Context, path string) (string, error) {
+	return "0.9.0", nil
+}
+
+func (s *selfUpgradeSys) ReplaceSelf(src, dst string) error { return nil }
+
+func (s *selfUpgradeSys) RestartSelf(ctx context.Context) error {
+	s.restarted++
+	return nil
+}
+
+func TestSelfNpmUpgradeSucceedsOnAnInstalledPlatform(t *testing.T) {
+	c, platform := newTestClient(t)
+	sys := &selfUpgradeSys{System: platform.Svc.Sys}
+	platform.Svc.Sys = sys
+	if err := platform.Svc.Sys.WriteUnit(t.Context(), sysops.SelfUnit, "[Service]\n"); err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Result     map[string]any `json:"result"`
+		Restarting bool           `json:"restarting"`
+	}
+	if status := c.json(http.MethodPost, "/api/upgrades/self/npm/0.9.0/upgrade", nil, &got); status != http.StatusAccepted {
+		t.Fatalf("upgrade = %d %+v", status, got)
+	}
+	if !got.Restarting || got.Result["uploaded_version"] != "0.9.0" {
+		t.Fatalf("body = %+v", got)
+	}
+	if sys.restarted != 1 {
+		t.Fatalf("restarted = %d", sys.restarted)
 	}
 }

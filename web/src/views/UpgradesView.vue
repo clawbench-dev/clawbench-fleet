@@ -47,6 +47,13 @@ const selfWarning = ref('')
 const confirmSelf = ref(false)
 const adopting = ref(false)
 const confirmAdopt = ref(false)
+const selfNpmPackage = ref('')
+const selfNpmVersions = ref<string[]>([])
+const selfNpmChoice = ref('')
+const selfNpmWarning = ref('')
+const selfNpmLoading = ref(false)
+const selfNpmUpgrading = ref(false)
+const confirmSelfNpm = ref(false)
 let timer = 0
 let selfTimer = 0
 
@@ -71,6 +78,7 @@ async function load() {
   }
   loadNpm()
   loadSelf()
+  loadSelfNpm()
 }
 
 async function loadSelf() {
@@ -152,6 +160,48 @@ async function uploadSelf() {
   } catch (e) {
     selfUploading.value = false
     toast(errorMessage(e, '上传失败，平台没有改动'), 'error')
+  }
+}
+
+async function loadSelfNpm() {
+  selfNpmLoading.value = true
+  try {
+    const res = await api.get<{ package: string; versions: string[]; warning: string }>('/upgrades/self/npm')
+    selfNpmPackage.value = res.package || ''
+    selfNpmVersions.value = res.versions || []
+    selfNpmWarning.value = res.warning || ''
+    if (!selfNpmChoice.value || !selfNpmVersions.value.includes(selfNpmChoice.value)) {
+      selfNpmChoice.value = selfNpmVersions.value[0] || ''
+    }
+  } catch (e) {
+    selfNpmWarning.value = errorMessage(e, '读取平台 npm 版本失败')
+    selfNpmVersions.value = []
+  } finally {
+    selfNpmLoading.value = false
+  }
+}
+
+async function upgradeSelfFromNpm() {
+  if (!selfNpmChoice.value) return
+  confirmSelfNpm.value = false
+  const version = selfNpmChoice.value
+  selfNpmUpgrading.value = true
+  selfWarning.value = ''
+  try {
+    const res = await api.post<{
+      result: { uploaded_version: string; backup_path: string; restarting: boolean }
+      restarting: boolean
+      warning?: string
+    }>(`/upgrades/self/npm/${encodeURIComponent(version)}/upgrade`)
+    if (res.warning) selfWarning.value = res.warning
+    if (res.result.backup_path) {
+      toast(`旧程序已备份到 ${res.result.backup_path}`, 'success')
+    }
+    selfNpmUpgrading.value = false
+    waitForSelf(res.result.uploaded_version)
+  } catch (e) {
+    selfNpmUpgrading.value = false
+    toast(errorMessage(e, '从 npm 升级失败，平台没有改动'), 'error')
   }
 }
 
@@ -496,6 +546,28 @@ function statusText(v: Version): string {
         <span>新版本已写入，正在等待平台重启…页面会在平台回来后自动刷新。</span>
       </div>
       <template v-else>
+        <div v-if="selfNpmWarning" class="row small" style="color: var(--amber); align-items: flex-start; margin-bottom: 10px">
+          <AlertTriangle :size="15" style="flex: 0 0 auto; margin-top: 1px" />
+          <span>{{ selfNpmWarning }}<br />可以用下面的上传方式升级。</span>
+        </div>
+        <div class="field" v-if="selfNpmVersions.length">
+          <label>从 npm 升级（{{ selfNpmPackage || 'clawbench-fleet' }}）</label>
+          <div class="row" style="gap: 8px">
+            <select v-model="selfNpmChoice" class="select mono" style="flex: 1">
+              <option v-for="v in selfNpmVersions" :key="v" :value="v">{{ v }}</option>
+            </select>
+            <button
+              class="btn btn-primary"
+              type="button"
+              :disabled="!selfNpmChoice || selfNpmUpgrading || !selfInfo?.supported || !selfInfo?.adopted"
+              @click="confirmSelfNpm = true"
+            >
+              <LoaderCircle v-if="selfNpmUpgrading" :size="14" class="spin" />
+              {{ selfNpmUpgrading ? '下载并重启中…' : '升级平台' }}
+            </button>
+          </div>
+        </div>
+        <div v-else-if="selfNpmLoading" class="small muted-2" style="margin-bottom: 10px">正在查询 npm 上的平台版本…</div>
         <label class="upload-box">
           <input type="file" style="display: none" :disabled="!selfInfo?.supported || !selfInfo?.adopted" @change="chooseSelfFile" />
           <UploadCloud :size="22" />
@@ -601,6 +673,18 @@ function statusText(v: Version): string {
       danger
       @cancel="confirmSelf = false"
       @confirm="uploadSelf"
+    />
+
+    <ConfirmDialog
+      :open="confirmSelfNpm"
+      title="从 npm 升级平台"
+      :message="`会从 npm 下载 ${selfNpmPackage || 'clawbench-fleet'}@${selfNpmChoice}，替换正在运行的管理后台程序，然后重启 clawbench-fleet 服务。\n\n期间后台页面会断开几十秒，员工实例完全不受影响。旧程序会备份在同目录的 .bak 文件里，出问题可以手工换回去。`"
+      confirm-text="确认升级并重启"
+      :busy="selfNpmUpgrading"
+      busy-text="正在下载…"
+      danger
+      @cancel="confirmSelfNpm = false"
+      @confirm="upgradeSelfFromNpm"
     />
 
     <ConfirmDialog

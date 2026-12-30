@@ -10,8 +10,10 @@ import (
 	"os"
 	"os/user"
 	"path/filepath"
+	"sort"
 	"strconv"
 	"strings"
+	"time"
 
 	"clawbench-fleet/internal/sysops"
 	"clawbench-fleet/internal/version"
@@ -88,33 +90,10 @@ func (s *Service) selfUnitExists(ctx context.Context) bool {
 // able to serve a retry. Once the restart has been requested there is no way
 // to report anything: the reply has to be out by then.
 func (s *Service) UploadSelf(ctx context.Context, r io.Reader, maxBytes int64, ac AuditContext) (*SelfUpgradeResult, error) {
-	if s.Sys.Mode() == selfModeDev {
-		return nil, errors.New("开发模式下不能替换平台自身，请在正式部署的服务器上操作")
+	exe, err := s.selfPreflight(ctx)
+	if err != nil {
+		return nil, err
 	}
-	exe := s.SelfBinary()
-	if exe == "" {
-		return nil, errors.New("找不到当前平台程序的路径，无法升级")
-	}
-	// The swap below happens before the restart is requested, so on a
-	// hand-started process the binary would be replaced and then
-	// `systemctl restart` would find no unit to start: the old process keeps
-	// running the old image until it exits, and nothing brings the platform
-	// back. Adoption has to come first.
-	if !s.selfUnitExists(ctx) {
-		return nil, errors.New("平台还没交给系统托管，现在升级会在替换程序后无法重新启动。" +
-			"请先点「交给系统托管并重启」，之后再升级")
-	}
-	dir := filepath.Dir(exe)
-	// Failing here is a permission problem the operator can fix (the service
-	// runs as root, the directory may still be read-only). Checking now beats
-	// finding out after the upload.
-	if probeErr := os.MkdirAll(s.Cfg.UploadDir(), 0o700); probeErr != nil {
-		return nil, fmt.Errorf("上传目录不可写：%w", probeErr)
-	}
-	if !dirWritable(dir) {
-		return nil, fmt.Errorf("程序目录 %s 不可写，无法升级", dir)
-	}
-
 	tmpName, err := s.saveSelfUpload(r, maxBytes)
 	if err != nil {
 		return nil, err
@@ -127,17 +106,57 @@ func (s *Service) UploadSelf(ctx context.Context, r io.Reader, maxBytes int64, a
 	if uploaded == version.Version {
 		return nil, fmt.Errorf("上传的版本 %s 和当前运行的版本相同", uploaded)
 	}
+	return s.swapSelf(ctx, exe, tmpName, uploaded, "upload", ac)
+}
 
+// selfPreflight runs every check that can fail without touching anything: the
+// platform must be installed (not --dev), the running binary must be findable,
+// systemd must already own the unit, and the program directory must be
+// writable. UploadSelf and UpgradeSelfFromNpm share it so both paths refuse
+// the same states.
+func (s *Service) selfPreflight(ctx context.Context) (string, error) {
+	if s.Sys.Mode() == selfModeDev {
+		return "", errors.New("开发模式下不能替换平台自身，请在正式部署的服务器上操作")
+	}
+	exe := s.SelfBinary()
+	if exe == "" {
+		return "", errors.New("找不到当前平台程序的路径，无法升级")
+	}
+	// The swap below happens before the restart is requested, so on a
+	// hand-started process the binary would be replaced and then
+	// `systemctl restart` would find no unit to start: the old process keeps
+	// running the old image until it exits, and nothing brings the platform
+	// back. Adoption has to come first.
+	if !s.selfUnitExists(ctx) {
+		return "", errors.New("平台还没交给系统托管，现在升级会在替换程序后无法重新启动。" +
+			"请先点「交给系统托管并重启」，之后再升级")
+	}
+	// Failing here is a permission problem the operator can fix (the service
+	// runs as root, the directory may still be read-only). Checking now beats
+	// finding out after the download.
+	if probeErr := os.MkdirAll(s.Cfg.UploadDir(), 0o700); probeErr != nil {
+		return "", fmt.Errorf("上传目录不可写：%w", probeErr)
+	}
+	if !dirWritable(filepath.Dir(exe)) {
+		return "", fmt.Errorf("程序目录 %s 不可写，无法升级", filepath.Dir(exe))
+	}
+	return exe, nil
+}
+
+// swapSelf backs up the running binary, installs src over it and asks systemd
+// to restart the service. source only labels where src came from (upload or
+// npm) for the audit log.
+func (s *Service) swapSelf(ctx context.Context, exe, src, uploaded, source string, ac AuditContext) (*SelfUpgradeResult, error) {
 	backup := exe + ".bak"
 	if copyErr := copyFile(exe, backup, 0o755); copyErr != nil {
 		return nil, fmt.Errorf("备份当前程序失败，未做任何改动：%w", copyErr)
 	}
-	if replaceErr := s.Sys.ReplaceSelf(tmpName, exe); replaceErr != nil {
+	if replaceErr := s.Sys.ReplaceSelf(src, exe); replaceErr != nil {
 		return nil, fmt.Errorf("替换程序失败，仍然运行旧版本：%w", replaceErr)
 	}
 	log.Printf("平台升级：%s -> %s，备份在 %s", version.Version, uploaded, backup)
 	s.Audit(ac, "self.upgrade", nil, map[string]any{
-		"from": version.Version, "to": uploaded, "backup_path": backup,
+		"from": version.Version, "to": uploaded, "backup_path": backup, "source": source,
 	}, nil)
 
 	result := &SelfUpgradeResult{
@@ -154,6 +173,79 @@ func (s *Service) UploadSelf(ctx context.Context, r io.Reader, maxBytes int64, a
 			restartErr, sysops.SelfUnit)
 	}
 	return result, nil
+}
+
+// SelfNpmCatalog lists the versions of the platform package on npm. A failure
+// is reported as a warning, not an error, so the page still renders and the
+// upload path stays usable.
+type SelfNpmCatalog struct {
+	Package  string   `json:"package"`
+	Registry string   `json:"registry"`
+	Versions []string `json:"versions"`
+	Warning  string   `json:"warning"`
+}
+
+func (s *Service) SelfNpmCatalog(ctx context.Context) SelfNpmCatalog {
+	out := SelfNpmCatalog{Package: s.Cfg.Clawbench.SelfNpmPackage, Versions: []string{}}
+	if s.Cfg.Clawbench.NpmRegistry != "" {
+		out.Registry = s.Cfg.Clawbench.NpmRegistry
+	} else if reg, err := s.Sys.NpmRegistry(ctx); err == nil {
+		out.Registry = reg
+	}
+	raw, err := s.Sys.NpmVersions(ctx, s.Cfg.Clawbench.SelfNpmPackage, s.Cfg.Clawbench.NpmRegistry)
+	if err != nil {
+		out.Warning = err.Error()
+		return out
+	}
+	seen := make(map[string]bool, len(raw))
+	for _, v := range raw {
+		v = strings.TrimSpace(v)
+		if v == "" || seen[v] || !versionRe.MatchString(v) {
+			continue
+		}
+		seen[v] = true
+		out.Versions = append(out.Versions, v)
+	}
+	sort.SliceStable(out.Versions, func(i, j int) bool {
+		return compareVersions(out.Versions[i], out.Versions[j]) > 0
+	})
+	return out
+}
+
+// UpgradeSelfFromNpm downloads one published version of the platform package
+// into a throwaway directory, takes the binary out of the platform package and
+// swaps it in exactly like an uploaded build does.
+func (s *Service) UpgradeSelfFromNpm(ctx context.Context, ver string, ac AuditContext) (*SelfUpgradeResult, error) {
+	ver = strings.TrimSpace(ver)
+	if !versionRe.MatchString(ver) {
+		return nil, errors.New("版本号格式不对")
+	}
+	exe, err := s.selfPreflight(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if normalizeVersion(ver) == normalizeVersion(version.Version) {
+		return nil, fmt.Errorf("版本 %s 和当前运行的版本相同", ver)
+	}
+	pkg := s.Cfg.Clawbench.SelfNpmPackage
+	prefix := filepath.Join(s.Cfg.UploadDir(), fmt.Sprintf("self-npm-%s-%d", ver, time.Now().UnixNano()))
+	if mkdirErr := os.MkdirAll(prefix, 0o700); mkdirErr != nil {
+		return nil, mkdirErr
+	}
+	defer func() { _ = os.RemoveAll(prefix) }()
+
+	if installErr := s.Sys.NpmInstall(ctx, prefix, pkg, ver, s.Cfg.Clawbench.NpmRegistry); installErr != nil {
+		return nil, fmt.Errorf("从 npm 安装 %s@%s 失败：%w", pkg, ver, installErr)
+	}
+	src, locateErr := locateNpmBinary(prefix, pkg)
+	if locateErr != nil {
+		return nil, locateErr
+	}
+	uploaded, err := s.Sys.CheckupVersion(ctx, src)
+	if err != nil {
+		return nil, fmt.Errorf("这个文件不是可用的平台程序：%w", err)
+	}
+	return s.swapSelf(ctx, exe, src, uploaded, "npm", ac)
 }
 
 // SelfConfigPath is where the platform reads its configuration from by
