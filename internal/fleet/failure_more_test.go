@@ -427,7 +427,7 @@ func TestUpgradeFailurePaths(t *testing.T) {
 			})
 		}
 	})
-	t.Run("run upgrade rollback", func(t *testing.T) {
+	t.Run("run upgrade failure marks the job failed", func(t *testing.T) {
 		svc := newService(t)
 		tenant := createRunning(t, svc, "alice")
 		for _, v := range []string{"0.1.0", "0.2.0"} {
