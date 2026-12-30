@@ -18,7 +18,7 @@ import (
 
 const maxPreviewTextRunes = 20000
 
-// AppPreview summarises an uploaded app package.
+// AppPreview summarizes an uploaded app package.
 type AppPreview struct {
 	Kind         string           `json:"kind"`
 	AppKind      string           `json:"app_kind"`
@@ -49,17 +49,17 @@ type PreviewFlowRef struct {
 	Name string `json:"name"`
 }
 
-// SkillPreview summarises an uploaded skill package.
+// SkillPreview summarizes an uploaded skill package.
 type SkillPreview struct {
 	Kind  string `json:"kind"`
 	Files int    `json:"files"`
 	Body  string `json:"body"`
 }
 
-// WorkflowPreview summarises an uploaded workflow package.
+// WorkflowPreview summarizes an uploaded workflow package.
 type WorkflowPreview struct {
-	Kind        string               `json:"kind"`
-	Description string               `json:"description,omitempty"`
+	Kind        string                `json:"kind"`
+	Description string                `json:"description,omitempty"`
 	Nodes       []WorkflowPreviewNode `json:"nodes"`
 	Edges       []WorkflowPreviewEdge `json:"edges"`
 }
@@ -127,9 +127,9 @@ type workflowPackage struct {
 }
 
 type workflowGraphPreview struct {
-	Version int             `json:"version"`
-	Nodes   []workflowNode  `json:"nodes"`
-	Edges   []workflowEdge  `json:"edges"`
+	Version int            `json:"version"`
+	Nodes   []workflowNode `json:"nodes"`
+	Edges   []workflowEdge `json:"edges"`
 }
 
 type workflowNode struct {
@@ -142,11 +142,11 @@ type workflowNode struct {
 }
 
 type workflowEdge struct {
-	ID   string `json:"id"`
-	From string `json:"from"`
-	To   string `json:"to"`
-	When string `json:"when"`
-	Label string `json:"label"`
+	ID        string `json:"id"`
+	From      string `json:"from"`
+	To        string `json:"to"`
+	When      string `json:"when"`
+	Label     string `json:"label"`
 	Condition struct {
 		Type   string `json:"type"`
 		Prompt string `json:"prompt"`
@@ -171,7 +171,7 @@ func buildAppPreview(layout *archiveLayout, m appManifestPreview) (json.RawMessa
 	for _, a := range m.Agents {
 		agent := PreviewAgent{ID: a.ID, Name: a.Name, Description: a.Description, Prompt: truncateRunes(a.Prompt, 4000)}
 		if agent.Prompt == "" && a.PromptFile != "" {
-			if raw, err := layout.readFile(a.PromptFile, maxMarketMetaBytes); err == nil {
+			if raw, err := layout.readFile(a.PromptFile); err == nil {
 				agent.Prompt = truncateRunes(string(raw), 4000)
 			}
 		}
@@ -245,13 +245,13 @@ func validateWorkflowPackage(path, filename, versionOverride string) (domain.Mar
 		return domain.MarketItem{}, nil, err
 	}
 	defer func() { _ = zr.Close() }()
-	raw, err := layout.readFile("workflow.json", maxMarketMetaBytes)
+	raw, err := layout.readFile("workflow.json")
 	if err != nil {
 		return domain.MarketItem{}, nil, fmt.Errorf("压缩包里没有 workflow.json，不是一个工作流包")
 	}
 	var pkg workflowPackage
-	if err := json.Unmarshal(raw, &pkg); err != nil {
-		return domain.MarketItem{}, nil, fmt.Errorf("workflow.json 格式不正确：%w", err)
+	if uErr := json.Unmarshal(raw, &pkg); uErr != nil {
+		return domain.MarketItem{}, nil, fmt.Errorf("workflow.json 格式不正确：%w", uErr)
 	}
 	name := strings.TrimSpace(pkg.Name)
 	if name == "" {
@@ -269,35 +269,14 @@ func validateWorkflowPackage(path, filename, versionOverride string) (domain.Mar
 		version = strings.TrimSpace(versionOverride)
 	}
 	if version == "" {
-		version = "1.0.0"
+		version = defaultMarketVersion
 	}
-	var g workflowGraphPreview
-	if len(pkg.Graph) > 0 {
-		if err := json.Unmarshal(pkg.Graph, &g); err != nil {
-			return domain.MarketItem{}, nil, fmt.Errorf("graph 格式不正确：%w", err)
-		}
+	if gErr := validateWorkflowGraph(pkg.Graph); gErr != nil {
+		return domain.MarketItem{}, nil, gErr
 	}
-	if len(g.Nodes) == 0 {
-		return domain.MarketItem{}, nil, fmt.Errorf("工作流至少要有一个节点")
-	}
-	ids := map[string]bool{}
-	for _, n := range g.Nodes {
-		if strings.TrimSpace(n.ID) == "" {
-			return domain.MarketItem{}, nil, fmt.Errorf("工作流里有节点缺少 id")
-		}
-		if ids[n.ID] {
-			return domain.MarketItem{}, nil, fmt.Errorf("工作流里节点 id %q 重复了", n.ID)
-		}
-		ids[n.ID] = true
-	}
-	for _, e := range g.Edges {
-		if !ids[e.From] || !ids[e.To] {
-			return domain.MarketItem{}, nil, fmt.Errorf("连线 %s → %s 指向了不存在的节点", e.From, e.To)
-		}
-	}
-	preview, err := buildWorkflowPreview(pkg)
-	if err != nil {
-		return domain.MarketItem{}, nil, err
+	preview, pErr := buildWorkflowPreview(pkg)
+	if pErr != nil {
+		return domain.MarketItem{}, nil, pErr
 	}
 	item := domain.MarketItem{
 		ID:          id,
@@ -309,12 +288,42 @@ func validateWorkflowPackage(path, filename, versionOverride string) (domain.Mar
 	return item, preview, nil
 }
 
-func truncateRunes(s string, max int) string {
-	if utf8.RuneCountInString(s) <= max {
+// validateWorkflowGraph checks the graph is structurally sound: at least one
+// node, every node has a unique id, every edge points at existing nodes.
+func validateWorkflowGraph(raw json.RawMessage) error {
+	var g workflowGraphPreview
+	if len(raw) > 0 {
+		if err := json.Unmarshal(raw, &g); err != nil {
+			return fmt.Errorf("graph 格式不正确：%w", err)
+		}
+	}
+	if len(g.Nodes) == 0 {
+		return fmt.Errorf("工作流至少要有一个节点")
+	}
+	ids := map[string]bool{}
+	for _, n := range g.Nodes {
+		if strings.TrimSpace(n.ID) == "" {
+			return fmt.Errorf("工作流里有节点缺少 id")
+		}
+		if ids[n.ID] {
+			return fmt.Errorf("工作流里节点 id %q 重复了", n.ID)
+		}
+		ids[n.ID] = true
+	}
+	for _, e := range g.Edges {
+		if !ids[e.From] || !ids[e.To] {
+			return fmt.Errorf("连线 %s → %s 指向了不存在的节点", e.From, e.To)
+		}
+	}
+	return nil
+}
+
+func truncateRunes(s string, limit int) string {
+	if utf8.RuneCountInString(s) <= limit {
 		return s
 	}
 	r := []rune(s)
-	return string(r[:max]) + "…"
+	return string(r[:limit]) + "…"
 }
 
 func nonNilStrings(in []string) []string {

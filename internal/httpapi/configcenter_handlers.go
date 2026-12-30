@@ -54,10 +54,10 @@ func (s *Server) handleConfigCenterUserConfig(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if !ok {
-		writeJSON(w, http.StatusOK, map[string]any{"identity": identity, "config": map[string]any{}})
+		writeJSON(w, http.StatusOK, map[string]any{fieldIdentity: identity, fieldConfig: map[string]any{}})
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"identity": u.Identity, "config": u.Config})
+	writeJSON(w, http.StatusOK, map[string]any{fieldIdentity: u.Identity, fieldConfig: u.Config})
 }
 
 func (s *Server) handleConfigCenterDraft(w http.ResponseWriter, r *http.Request) {
@@ -66,7 +66,7 @@ func (s *Server) handleConfigCenterDraft(w http.ResponseWriter, r *http.Request)
 		writeServiceErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"config": cfg, "updated_at": updatedAt})
+	writeJSON(w, http.StatusOK, map[string]any{fieldConfig: cfg, "updated_at": updatedAt})
 }
 
 func (s *Server) handleConfigCenterSaveDraft(w http.ResponseWriter, r *http.Request) {
@@ -80,7 +80,7 @@ func (s *Server) handleConfigCenterSaveDraft(w http.ResponseWriter, r *http.Requ
 		writeServiceErr(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]any{"config": body.Config})
+	writeJSON(w, http.StatusOK, map[string]any{fieldConfig: body.Config})
 }
 
 func (s *Server) handleConfigCenterPublish(w http.ResponseWriter, r *http.Request) {
@@ -149,7 +149,7 @@ func (s *Server) handleConfigCenterGetUser(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if !ok {
-		writeJSON(w, http.StatusOK, map[string]any{"identity": identity, "config": map[string]any{}})
+		writeJSON(w, http.StatusOK, map[string]any{fieldIdentity: identity, fieldConfig: map[string]any{}})
 		return
 	}
 	writeJSON(w, http.StatusOK, u)
@@ -168,7 +168,7 @@ func (s *Server) handleConfigCenterPutUser(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	s.svc.Audit(auditCtx(r), "configcenter.user_config", nil, map[string]any{"identity": identity}, nil)
-	writeJSON(w, http.StatusOK, map[string]any{"identity": identity, "config": body.Config})
+	writeJSON(w, http.StatusOK, map[string]any{fieldIdentity: identity, fieldConfig: body.Config})
 }
 
 func (s *Server) handleConfigCenterDeleteUser(w http.ResponseWriter, r *http.Request) {

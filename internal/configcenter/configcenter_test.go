@@ -22,6 +22,21 @@ func newStore(t *testing.T) *store.Store {
 	return st
 }
 
+// dig walks a nested config map and fails the test instead of panicking when a
+// segment is missing or has the wrong type.
+func dig(t *testing.T, cfg map[string]any, path ...string) any {
+	t.Helper()
+	var cur any = cfg
+	for _, seg := range path {
+		m, ok := cur.(map[string]any)
+		if !ok {
+			t.Fatalf("config path %v: %q is not an object in %+v", path, seg, cfg)
+		}
+		cur = m[seg]
+	}
+	return cur
+}
+
 func TestValidateConfigRejectsProtectedAndUnknown(t *testing.T) {
 	bad := []map[string]any{
 		{"port": 20000},
@@ -118,21 +133,21 @@ func TestDefaultUserConfigFallback(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("bob should get default config: ok=%v err=%v", ok, err)
 	}
-	if u.Config["chat"].(map[string]any)["page_size"].(float64) != 30 {
+	if got, ok := dig(t, u.Config, "chat", "page_size").(float64); !ok || got != 30 {
 		t.Fatalf("default config = %+v", u.Config)
 	}
 	if err := svc.SetUserConfig("alice", map[string]any{"chat": map[string]any{"page_size": 99}}); err != nil {
 		t.Fatal(err)
 	}
 	ua, _, _ := svc.UserConfig("alice")
-	if ua.Config["chat"].(map[string]any)["page_size"].(float64) != 99 {
+	if got, ok := dig(t, ua.Config, "chat", "page_size").(float64); !ok || got != 99 {
 		t.Fatalf("specific config should win: %+v", ua.Config)
 	}
 	if err := svc.DeleteUserConfig("alice"); err != nil {
 		t.Fatal(err)
 	}
 	ua, _, _ = svc.UserConfig("alice")
-	if ua.Config["chat"].(map[string]any)["page_size"].(float64) != 30 {
+	if got, ok := dig(t, ua.Config, "chat", "page_size").(float64); !ok || got != 30 {
 		t.Fatalf("deleted user should fall back to default: %+v", ua.Config)
 	}
 }
@@ -168,7 +183,7 @@ func TestMigrateLegacySkipsBadEntries(t *testing.T) {
 
 func TestPublishVersionsRollbackAndUserConfig(t *testing.T) {
 	svc := New(newStore(t))
-	if _, err := svc.Current(); err != ErrNoPublished {
+	if _, err := svc.Current(); !errors.Is(err, ErrNoPublished) {
 		t.Fatalf("empty current err = %v", err)
 	}
 	cfg1 := map[string]any{"tts": map[string]any{"engine": "openai"}}
@@ -191,7 +206,7 @@ func TestPublishVersionsRollbackAndUserConfig(t *testing.T) {
 	if err != nil || cur.Version != 3 {
 		t.Fatalf("current = %+v, %v", cur, err)
 	}
-	if cur.Config["tts"].(map[string]any)["engine"] != "openai" {
+	if dig(t, cur.Config, "tts", "engine") != "openai" {
 		t.Fatalf("rollback content = %+v", cur.Config)
 	}
 	if err := svc.SetUserConfig("alice", map[string]any{"tts": map[string]any{"engine": "edge"}}); err != nil {
@@ -212,7 +227,7 @@ func TestPublishVersionsRollbackAndUserConfig(t *testing.T) {
 func TestRollbackMissingAndInvalidVersions(t *testing.T) {
 	st := newStore(t)
 	svc := New(st)
-	if _, err := svc.Rollback(99, "admin"); err != ErrVersionNotFound {
+	if _, err := svc.Rollback(99, "admin"); !errors.Is(err, ErrVersionNotFound) {
 		t.Fatalf("missing version err = %v", err)
 	}
 	// A version stored before validation tightened must not be republished.
@@ -230,7 +245,7 @@ func TestConcurrentPublishAssignsUniqueVersions(t *testing.T) {
 	var wg sync.WaitGroup
 	errs := make(chan error, n)
 	versions := make(chan int, n)
-	for i := 0; i < n; i++ {
+	for range n {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -352,7 +367,7 @@ func TestInstanceRegisterHeartbeatAndOnline(t *testing.T) {
 	if !got.Online || got.Version != "1.1.0" || got.AppliedConfigVersion != 4 || got.Name != "node-a" {
 		t.Fatalf("instance = %+v", got)
 	}
-	if got.Meta["plugins"].(float64) != 2 {
+	if n, ok := got.Meta["plugins"].(float64); !ok || n != 2 {
 		t.Fatalf("meta = %+v", got.Meta)
 	}
 	// An instance whose last heartbeat is older than the window shows offline.

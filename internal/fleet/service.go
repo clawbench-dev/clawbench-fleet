@@ -243,7 +243,7 @@ func validateReachableURL(raw string) error {
 		return errors.New("不能为空")
 	}
 	u, err := url.Parse(raw)
-	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+	if err != nil || (u.Scheme != schemeHTTP && u.Scheme != schemeHTTPS) || u.Host == "" {
 		return errors.New("必须是 http:// 或 https:// 开头的地址")
 	}
 	host := strings.ToLower(u.Hostname())
@@ -640,33 +640,11 @@ func (s *Service) writeTenantConfig(t *domain.Tenant, password string) error {
 		return err
 	}
 	cfg := readTenantConfig(path)
-	cfg["port"] = t.Port
-	cfg["host"] = "0.0.0.0"
-	if password != "" {
-		cfg["password"] = HashPassword(password)
-	}
-	pf, _ := cfg["port_forward"].(map[string]any)
-	if pf == nil {
-		pf = map[string]any{}
-	}
-	pf["enabled"] = s.Settings().AllowPortForward
-	pf["transport"] = "h2"
-	cfg["port_forward"] = pf
-
+	s.fillLocalTenantConfig(t, cfg, password)
 	// The certificate copy lives next to the tenant's config so the files can
 	// be owned by that tenant. Only point Clawbench at it once it is there.
-	if s.Settings().TLSEnabled {
-		if err := s.distributeCert(t); err != nil {
-			return err
-		}
-		cfg["tls"] = map[string]any{"cert_dir": tenantCertDir(t)}
-	} else if tlsCfg, ok := cfg["tls"].(map[string]any); ok {
-		// Dropping the section is what turns HTTPS back off: Clawbench falls
-		// back to plain HTTP when cert_dir is missing or empty.
-		delete(tlsCfg, "cert_dir")
-		if len(tlsCfg) == 0 {
-			delete(cfg, "tls")
-		}
+	if err := s.applyTenantTLSConfig(t, cfg); err != nil {
+		return err
 	}
 
 	// Enterprise config (markets, models, SSO, ...) is no longer written here:
@@ -698,6 +676,44 @@ func (s *Service) writeTenantConfig(t *domain.Tenant, password string) error {
 		_ = os.Chown(tmpName, t.UID, t.GID)
 	}
 	return os.Rename(tmpName, path)
+}
+
+// fillLocalTenantConfig writes the fields this platform owns: the port, the
+// listen address, the password and the port-forward block.
+func (s *Service) fillLocalTenantConfig(t *domain.Tenant, cfg map[string]any, password string) {
+	cfg["port"] = t.Port
+	cfg["host"] = "0.0.0.0"
+	if password != "" {
+		cfg["password"] = HashPassword(password)
+	}
+	pf, _ := cfg["port_forward"].(map[string]any)
+	if pf == nil {
+		pf = map[string]any{}
+	}
+	pf["enabled"] = s.Settings().AllowPortForward
+	pf["transport"] = "h2"
+	cfg["port_forward"] = pf
+}
+
+// applyTenantTLSConfig points the instance at the shared certificate copy, or
+// removes the section when TLS is off so Clawbench falls back to plain HTTP.
+func (s *Service) applyTenantTLSConfig(t *domain.Tenant, cfg map[string]any) error {
+	if s.Settings().TLSEnabled {
+		if err := s.distributeCert(t); err != nil {
+			return err
+		}
+		cfg["tls"] = map[string]any{"cert_dir": tenantCertDir(t)}
+		return nil
+	}
+	tlsCfg, ok := cfg["tls"].(map[string]any)
+	if !ok {
+		return nil
+	}
+	delete(tlsCfg, "cert_dir")
+	if len(tlsCfg) == 0 {
+		delete(cfg, "tls")
+	}
+	return nil
 }
 
 // readTenantConfig loads the existing config so unknown keys an operator added
@@ -736,55 +752,6 @@ func (s *Service) ownTenantDataDir(t *domain.Tenant) error {
 // older location.
 func (s *Service) tenantConfigPath(t *domain.Tenant) string {
 	return filepath.Join(t.DataDir, "config", "config.yaml")
-}
-
-// applyTenantConfigEntries writes the platform's key/value table into cfg.
-// Keys are dotted paths ("chat.page_size") and each segment becomes a YAML
-// mapping level, so an operator can set nested settings without a schema.
-func applyTenantConfigEntries(cfg map[string]any, entries []domain.ConfigEntry) {
-	for _, e := range entries {
-		key := strings.TrimSpace(e.Key)
-		if key == "" {
-			continue
-		}
-		setConfigPath(cfg, strings.Split(key, "."), parseConfigValue(e.Value))
-	}
-}
-
-func setConfigPath(cfg map[string]any, path []string, value any) {
-	for i, seg := range path {
-		if i == len(path)-1 {
-			cfg[seg] = value
-			return
-		}
-		next, ok := cfg[seg].(map[string]any)
-		if !ok {
-			// A scalar already sits where a section should be. The platform
-			// value wins, so replace it with a mapping.
-			next = map[string]any{}
-			cfg[seg] = next
-		}
-		cfg = next
-	}
-}
-
-// parseConfigValue keeps numbers and booleans as real YAML types; everything
-// else stays a string. Writing "20" as a string would break Clawbench settings
-// that expect an integer.
-func parseConfigValue(raw string) any {
-	switch strings.ToLower(strings.TrimSpace(raw)) {
-	case "true":
-		return true
-	case "false":
-		return false
-	}
-	if n, err := strconv.Atoi(raw); err == nil {
-		return n
-	}
-	if f, err := strconv.ParseFloat(raw, 64); err == nil {
-		return f
-	}
-	return raw
 }
 
 // --- health ---
@@ -831,7 +798,7 @@ func (s *Service) getHealth(ctx context.Context, client *http.Client, rawURL str
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-		if loc, lerr := resp.Location(); lerr == nil && loc.Scheme == "https" && isLoopbackHost(loc.Hostname()) {
+		if loc, lerr := resp.Location(); lerr == nil && loc.Scheme == schemeHTTPS && isLoopbackHost(loc.Hostname()) {
 			return nil, &healthTLSRedirect{url: loc.String()}
 		}
 		return nil, fmt.Errorf("health returned HTTP %d", resp.StatusCode)

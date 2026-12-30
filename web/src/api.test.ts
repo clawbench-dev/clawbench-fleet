@@ -72,6 +72,26 @@ describe('api', () => {
     expect(body.get('file')).toBeTruthy()
   })
 
+  it('sends several files in one multipart request', async () => {
+    mockFetch(() => json({ items: [] }))
+    const files = [new File(['a'], 'a.zip'), new File(['b'], 'b.zip')]
+    await api.uploadMany('/market/batch-upload?kind=apps', files, { version: '1.2.0' })
+    expect(calls[0].init.method).toBe('POST')
+    expect(calls[0].init.body).toBeInstanceOf(FormData)
+    const body = calls[0].init.body as FormData
+    expect(body.getAll('file')).toHaveLength(2)
+    expect(body.get('version')).toBe('1.2.0')
+    expect((calls[0].init.headers as Record<string, string>)['Content-Type']).toBeUndefined()
+  })
+
+  it('sends the multipart fields without extra fields', async () => {
+    mockFetch(() => json({ items: [] }))
+    await api.uploadMany('/market/batch-upload?kind=skills', [new File(['a'], 'a.zip')])
+    const body = calls[0].init.body as FormData
+    expect(body.getAll('file')).toHaveLength(1)
+    expect(body.get('version')).toBeNull()
+  })
+
   it('turns error responses into ApiError', async () => {
     mockFetch(() => json({ error: { code: 'not_found', message: '租户不存在' } }, 404))
     await expect(api.get('/tenants/9')).rejects.toMatchObject({ status: 404, code: 'not_found', message: '租户不存在' })

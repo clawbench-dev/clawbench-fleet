@@ -213,25 +213,6 @@ func (s *Service) MigrateLegacyTenantConfig(hostConfigCenter bool) error {
 	return s.Store.SaveTenantConfig(nil)
 }
 
-func stripProtected(cfg map[string]any, prefix string) {
-	for k, v := range cfg {
-		path := k
-		if prefix != "" {
-			path = prefix + "." + k
-		}
-		if isProtectedPath(path) {
-			delete(cfg, k)
-			continue
-		}
-		if child, ok := v.(map[string]any); ok {
-			stripProtected(child, path)
-			if len(child) == 0 {
-				delete(cfg, k)
-			}
-		}
-	}
-}
-
 func itoa(n int) string {
 	if n == 0 {
 		return "0"
@@ -256,16 +237,8 @@ func itoa(n int) string {
 // stored, so a database leak cannot be used to impersonate instances.
 func (s *Service) RegisterInstance(inst domain.ConfigCenterInstance) (string, error) {
 	inst.InstanceID = strings.TrimSpace(inst.InstanceID)
-	if inst.InstanceID == "" {
-		return "", errors.New("实例标识不能为空")
-	}
-	if len(inst.InstanceID) > 128 {
-		return "", errors.New("实例标识过长")
-	}
-	for _, r := range inst.InstanceID {
-		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r == '.') {
-			return "", errors.New("实例标识只能包含字母、数字、点、横线和下划线")
-		}
+	if err := validateInstanceID(inst.InstanceID); err != nil {
+		return "", err
 	}
 	if _, _, ok, err := s.Store.LoadConfigCenterInstance(inst.InstanceID); err != nil {
 		return "", err
@@ -280,6 +253,24 @@ func (s *Service) RegisterInstance(inst domain.ConfigCenterInstance) (string, er
 		return "", err
 	}
 	return token, nil
+}
+
+// validateInstanceID checks the shape of an instance id: non-empty, bounded,
+// and made of the characters a hostname-like id may use.
+func validateInstanceID(id string) error {
+	if id == "" {
+		return errors.New("实例标识不能为空")
+	}
+	if len(id) > 128 {
+		return errors.New("实例标识过长")
+	}
+	for _, r := range id {
+		allowed := r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r == '.'
+		if !allowed {
+			return errors.New("实例标识只能包含字母、数字、点、横线和下划线")
+		}
+	}
+	return nil
 }
 
 // Heartbeat authenticates an instance and refreshes its reported state.

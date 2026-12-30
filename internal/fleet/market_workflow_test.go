@@ -108,8 +108,10 @@ func TestMarketUploadWorkflowValidation(t *testing.T) {
 		{"id": "x", "name": "x", "graph": map[string]any{"version": 1, "nodes": []any{
 			map[string]any{"id": "n1"}, map[string]any{"id": "n1"},
 		}}},
-		{"id": "x", "name": "x", "graph": map[string]any{"version": 1, "nodes": []any{map[string]any{"id": "n1"}},
-			"edges": []any{map[string]any{"id": "e1", "from": "n1", "to": "ghost"}}}},
+		{"id": "x", "name": "x", "graph": map[string]any{
+			"version": 1, "nodes": []any{map[string]any{"id": "n1"}},
+			"edges": []any{map[string]any{"id": "e1", "from": "n1", "to": "ghost"}},
+		}},
 		{"id": "Bad_ID", "name": "x", "graph": map[string]any{"version": 1, "nodes": []any{map[string]any{"id": "n1"}}}},
 	}
 	for i, pkg := range bad {

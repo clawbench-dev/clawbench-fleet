@@ -114,7 +114,7 @@ func (s *Store) ListConfigCenterVersions() ([]domain.ConfigCenterVersion, error)
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []domain.ConfigCenterVersion{}
 	for rows.Next() {
 		v, sErr := s.scanConfigCenterVersion(rows)
@@ -167,7 +167,7 @@ func (s *Store) ListConfigCenterUserConfigs() ([]domain.ConfigCenterUserConfig, 
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []domain.ConfigCenterUserConfig{}
 	for rows.Next() {
 		var u domain.ConfigCenterUserConfig
@@ -232,7 +232,7 @@ func (s *Store) ListConfigCenterUserProfiles() ([]domain.ConfigCenterUserProfile
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []domain.ConfigCenterUserProfile{}
 	for rows.Next() {
 		p, sErr := scanConfigCenterUserProfile(rows)
@@ -317,7 +317,7 @@ func (s *Store) ListConfigCenterInstances() ([]domain.ConfigCenterInstance, erro
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	defer func() { _ = rows.Close() }()
 	out := []domain.ConfigCenterInstance{}
 	for rows.Next() {
 		var inst domain.ConfigCenterInstance

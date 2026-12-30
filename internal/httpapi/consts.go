@@ -11,4 +11,6 @@ const (
 	fieldKind     = "kind"
 	fieldID       = "id"
 	fieldVersion  = "version"
+	fieldConfig   = "config"
+	fieldIdentity = "identity"
 )

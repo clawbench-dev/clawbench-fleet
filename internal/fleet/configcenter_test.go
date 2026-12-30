@@ -105,11 +105,24 @@ func TestMergeHostedMarketsUsesPublicURL(t *testing.T) {
 	}
 	cfg := map[string]any{}
 	svc.MergeHostedMarkets(cfg)
-	mcp := cfg["markets"].(map[string]any)["mcp"].(map[string]any)
-	sources := mcp["sources"].([]any)
+	markets, ok := cfg["markets"].(map[string]any)
+	if !ok {
+		t.Fatalf("markets missing: %+v", cfg)
+	}
+	mcp, ok := markets["mcp"].(map[string]any)
+	if !ok {
+		t.Fatalf("mcp market missing: %+v", markets)
+	}
+	sources, ok := mcp["sources"].([]any)
+	if !ok {
+		t.Fatalf("mcp sources missing: %+v", mcp)
+	}
 	found := false
 	for _, raw := range sources {
-		src := raw.(map[string]any)
+		src, ok := raw.(map[string]any)
+		if !ok {
+			t.Fatalf("source is not an object: %+v", raw)
+		}
 		if src["id"] == "fleet" {
 			found = true
 			if src["url"] != "https://fleet.example.com:30000/market/mcp" {

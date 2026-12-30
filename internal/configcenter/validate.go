@@ -16,7 +16,7 @@ import (
 // protectedKeys are paths the config center must never hand out: every
 // instance owns these locally and a shared value would break it (same port,
 // same password) or erase runtime state. Clawbench enforces the same list on
-// its side as a second line of defence.
+// its side as a second line of defense.
 var protectedKeys = []string{
 	"port",
 	"host",
@@ -112,40 +112,32 @@ func validateNode(path string, v any, schema *schemaNode) error {
 		if !ok {
 			return fmt.Errorf("配置项 %q 必须是对象", path)
 		}
-		keys := make([]string, 0, len(m))
-		for k := range m {
-			keys = append(keys, k)
-		}
-		sort.Strings(keys)
-		for _, k := range keys {
-			next := path + "." + k
-			if isProtectedPath(next) {
-				return fmt.Errorf("配置项 %q 由每台实例自己维护，不能在配置中心覆盖", next)
-			}
-			if prop, ok := schema.Properties[k]; ok {
-				if err := validateNode(next, m[k], prop); err != nil {
-					return err
-				}
-				continue
-			}
-			if schema.AdditionalProperties != nil {
-				if err := validateNode(next, m[k], schema.AdditionalProperties); err != nil {
-					return err
-				}
-				continue
-			}
-			return fmt.Errorf("未知的配置项 %q", next)
-		}
+		return validateObject(path, m, schema)
 	case "array":
-		arr, ok := v.([]any)
-		if !ok {
-			return fmt.Errorf("配置项 %q 必须是数组", path)
+		return validateArray(path, v, schema)
+	default:
+		return validateScalar(path, v, schema.Type)
+	}
+}
+
+// validateArray checks an array value and each item against the item schema.
+func validateArray(path string, v any, schema *schemaNode) error {
+	arr, ok := v.([]any)
+	if !ok {
+		return fmt.Errorf("配置项 %q 必须是数组", path)
+	}
+	for _, item := range arr {
+		if err := validateNode(path, item, schema.Items); err != nil {
+			return err
 		}
-		for _, item := range arr {
-			if err := validateNode(path, item, schema.Items); err != nil {
-				return err
-			}
-		}
+	}
+	return nil
+}
+
+// validateScalar checks the primitive types; "object" and "array" are handled
+// before this is reached.
+func validateScalar(path string, v any, typ string) error {
+	switch typ {
 	case "string":
 		if _, ok := v.(string); !ok {
 			return fmt.Errorf("配置项 %q 必须是字符串", path)
@@ -165,6 +157,37 @@ func validateNode(path string, v any, schema *schemaNode) error {
 		}
 	default:
 		return fmt.Errorf("配置项 %q 的值类型不支持", path)
+	}
+	return nil
+}
+
+// validateObject walks one object level against the schema: known properties
+// recurse with their own schema, unknown ones go through additionalProperties,
+// and anything else is rejected.
+func validateObject(path string, m map[string]any, schema *schemaNode) error {
+	keys := make([]string, 0, len(m))
+	for k := range m {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		next := path + "." + k
+		if isProtectedPath(next) {
+			return fmt.Errorf("配置项 %q 由每台实例自己维护，不能在配置中心覆盖", next)
+		}
+		if prop, ok := schema.Properties[k]; ok {
+			if err := validateNode(next, m[k], prop); err != nil {
+				return err
+			}
+			continue
+		}
+		if schema.AdditionalProperties != nil {
+			if err := validateNode(next, m[k], schema.AdditionalProperties); err != nil {
+				return err
+			}
+			continue
+		}
+		return fmt.Errorf("未知的配置项 %q", next)
 	}
 	return nil
 }
@@ -213,6 +236,17 @@ func validateEnterpriseAuth(cfg map[string]any) error {
 	}
 	switch kind {
 	case "ldap":
+		return validateEnterpriseLDAP(ent)
+	case "oidc":
+		return validateEnterpriseOIDC(ent)
+	default:
+		return fmt.Errorf("auth.enterprise.kind 只能是 ldap 或 oidc，收到 %q", kind)
+	}
+}
+
+// validateEnterpriseLDAP checks the LDAP branch of auth.enterprise.
+func validateEnterpriseLDAP(ent map[string]any) error {
+	{
 		ldap, _ := ent["ldap"].(map[string]any)
 		urlStr, _ := ldap["url"].(string)
 		u, err := url.Parse(strings.TrimSpace(urlStr))
@@ -238,14 +272,20 @@ func validateEnterpriseAuth(cfg map[string]any) error {
 		if startTLS && u.Scheme == "ldaps" {
 			return errors.New("auth.enterprise.ldap.start_tls 不能与 ldaps:// 同时使用")
 		}
-	case "oidc":
+	}
+	return nil
+}
+
+// validateEnterpriseOIDC checks the OIDC branch of auth.enterprise.
+func validateEnterpriseOIDC(ent map[string]any) error {
+	{
 		oidc, _ := ent["oidc"].(map[string]any)
 		issuer, _ := oidc["issuer"].(string)
 		u, err := url.Parse(strings.TrimSpace(issuer))
 		if err != nil || u.Host == "" {
 			return errors.New("auth.enterprise.oidc.issuer 必填")
 		}
-		if u.Scheme != "https" && !(u.Scheme == "http" && isLoopbackHost(u.Hostname())) {
+		if u.Scheme != "https" && (u.Scheme != "http" || !isLoopbackHost(u.Hostname())) {
 			return errors.New("auth.enterprise.oidc.issuer 必须是 https")
 		}
 		clientID, _ := oidc["client_id"].(string)
@@ -262,8 +302,6 @@ func validateEnterpriseAuth(cfg map[string]any) error {
 				return errors.New("auth.enterprise.oidc.redirect_url 必须是绝对的 http(s) 地址")
 			}
 		}
-	default:
-		return fmt.Errorf("auth.enterprise.kind 只能是 ldap 或 oidc，收到 %q", kind)
 	}
 	return nil
 }
