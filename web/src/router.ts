@@ -27,7 +27,7 @@ export const router = createRouter({
     {
       path: '/tenants',
       component: TenantsView,
-      meta: { title: '实例管理', sub: '创建、启停、批量操作和日常巡检' },
+      meta: { title: '实例列表', sub: '创建、启停、批量操作和日常巡检' },
     },
     {
       path: '/tenants/new',
