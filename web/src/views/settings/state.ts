@@ -3,7 +3,6 @@ import { api, errorMessage } from '../../api'
 import { toast } from '../../stores/toast'
 import type { CertificateInfo, Job, Settings, SSHStatus } from '../../types'
 import { groupByKey, groups, type GroupKey } from './groups'
-import { configCenterDirty } from './configCenterState'
 
 export interface SettingsMeta {
   ssh_status: SSHStatus
@@ -74,7 +73,7 @@ export function fieldChanged(key: keyof Settings): boolean {
 
 export function groupDirty(key: GroupKey): boolean {
   const g = groupByKey(key)
-  if (g.fields) return g.fields.some(fieldChanged) || (key === 'config-center' && configCenterDirty())
+  if (g.fields) return g.fields.some(fieldChanged)
   return false
 }
 

@@ -123,7 +123,7 @@ func (s *Server) handleApplyConfig(w http.ResponseWriter, r *http.Request) {
 
 func (s *Server) handleUpdateTenantConfig(w http.ResponseWriter, r *http.Request) {
 	writeErr(w, http.StatusGone, "tenant_config_retired",
-		"统一配置已迁移到企业配置中心，请在「设置 → 企业配置中心」维护企业配置")
+		"统一配置已迁移到企业配置中心，请在「企业配置中心 → 配置发布」维护企业配置")
 }
 
 func (s *Server) handleCertInfo(w http.ResponseWriter, r *http.Request) {

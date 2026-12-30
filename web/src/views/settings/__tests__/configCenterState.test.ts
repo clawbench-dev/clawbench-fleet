@@ -1,6 +1,9 @@
 import { describe, expect, it, beforeEach } from 'vitest'
 import {
+  centerHost,
   centerLoaded,
+  centerSavedHost,
+  centerSettingsDirty,
   configCenterDirty,
   draftText,
   markUserSaved,
@@ -36,6 +39,18 @@ describe('configCenterState', () => {
     expect(configCenterDirty()).toBe(true)
     savedNote.value = 'release'
     expect(configCenterDirty()).toBe(false)
+  })
+
+  it('tracks config-center settings edits separately', () => {
+    expect(centerSettingsDirty.value).toBe(false)
+    centerHost.value = true
+    expect(centerSettingsDirty.value).toBe(true)
+    expect(configCenterDirty()).toBe(true)
+    centerSavedHost.value = true
+    expect(centerSettingsDirty.value).toBe(false)
+    resetConfigCenterState()
+    expect(centerHost.value).toBe(false)
+    expect(centerSettingsDirty.value).toBe(false)
   })
 
   it('reset clears session state for the next admin', () => {

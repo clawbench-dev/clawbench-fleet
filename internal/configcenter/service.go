@@ -1,10 +1,16 @@
 package configcenter
 
 import (
+	"crypto/rand"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
 	"errors"
+	"fmt"
 	"log"
 	"sort"
 	"strings"
+	"time"
 
 	"clawbench-fleet/internal/domain"
 	"clawbench-fleet/internal/store"
@@ -16,6 +22,18 @@ var ErrNoPublished = errors.New("配置中心还没有发布过配置")
 // ErrVersionNotFound is returned when a rollback names a version that does
 // not exist.
 var ErrVersionNotFound = errors.New("找不到这个版本")
+
+// Instance registration and heartbeat errors.
+var (
+	ErrInstanceExists       = errors.New("这个实例标识已经注册过，请换一个实例标识或使用已有令牌")
+	ErrInstanceNotFound     = errors.New("实例还没有注册")
+	ErrInstanceUnauthorized = errors.New("实例令牌不正确")
+)
+
+// InstanceHeartbeatWindow is how long after its last heartbeat an instance is
+// still shown as online. Instances heartbeat every 30 seconds; three missed
+// beats mark them offline.
+const InstanceHeartbeatWindow = 90 * time.Second
 
 // Service owns the enterprise config center data. It deliberately knows
 // nothing about tenants: any Clawbench instance that has the address can pull
@@ -231,4 +249,148 @@ func itoa(n int) string {
 		return "-" + string(b)
 	}
 	return string(b)
+}
+
+// RegisterInstance creates a new instance registration and returns the plain
+// token the instance must send with later heartbeats. Only the token hash is
+// stored, so a database leak cannot be used to impersonate instances.
+func (s *Service) RegisterInstance(inst domain.ConfigCenterInstance) (string, error) {
+	inst.InstanceID = strings.TrimSpace(inst.InstanceID)
+	if inst.InstanceID == "" {
+		return "", errors.New("实例标识不能为空")
+	}
+	if len(inst.InstanceID) > 128 {
+		return "", errors.New("实例标识过长")
+	}
+	for _, r := range inst.InstanceID {
+		if !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || r == '-' || r == '_' || r == '.') {
+			return "", errors.New("实例标识只能包含字母、数字、点、横线和下划线")
+		}
+	}
+	if _, _, ok, err := s.Store.LoadConfigCenterInstance(inst.InstanceID); err != nil {
+		return "", err
+	} else if ok {
+		return "", ErrInstanceExists
+	}
+	token, err := randomToken(32)
+	if err != nil {
+		return "", err
+	}
+	if err := s.Store.CreateConfigCenterInstance(inst, hashToken(token)); err != nil {
+		return "", err
+	}
+	return token, nil
+}
+
+// Heartbeat authenticates an instance and refreshes its reported state.
+func (s *Service) Heartbeat(inst domain.ConfigCenterInstance, token string) error {
+	inst.InstanceID = strings.TrimSpace(inst.InstanceID)
+	existing, hash, ok, err := s.Store.LoadConfigCenterInstance(inst.InstanceID)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrInstanceNotFound
+	}
+	if !tokenMatches(hash, token) {
+		return ErrInstanceUnauthorized
+	}
+	if strings.TrimSpace(inst.Name) == "" {
+		inst.Name = existing.Name
+	}
+	if strings.TrimSpace(inst.Hostname) == "" {
+		inst.Hostname = existing.Hostname
+	}
+	if strings.TrimSpace(inst.Version) == "" {
+		inst.Version = existing.Version
+	}
+	if inst.Meta == nil {
+		inst.Meta = existing.Meta
+	}
+	return s.Store.UpdateConfigCenterInstanceHeartbeat(inst)
+}
+
+// AuthenticateInstance checks an instance id/token pair (used by endpoints
+// such as profile reporting that do not update the heartbeat itself).
+func (s *Service) AuthenticateInstance(id, token string) error {
+	id = strings.TrimSpace(id)
+	_, hash, ok, err := s.Store.LoadConfigCenterInstance(id)
+	if err != nil {
+		return err
+	}
+	if !ok {
+		return ErrInstanceNotFound
+	}
+	if !tokenMatches(hash, token) {
+		return ErrInstanceUnauthorized
+	}
+	return nil
+}
+
+// ListInstances returns every registered instance with its computed online
+// state.
+func (s *Service) ListInstances() ([]domain.ConfigCenterInstance, error) {
+	list, err := s.Store.ListConfigCenterInstances()
+	if err != nil {
+		return nil, err
+	}
+	now := time.Now()
+	for i := range list {
+		seen, pErr := time.Parse(time.RFC3339, list[i].LastSeenAt)
+		list[i].Online = pErr == nil && now.Sub(seen) <= InstanceHeartbeatWindow
+	}
+	return list, nil
+}
+
+// DeleteInstance removes one registration. The instance re-registers on its
+// next heartbeat with a fresh token.
+func (s *Service) DeleteInstance(id string) error {
+	return s.Store.DeleteConfigCenterInstance(strings.TrimSpace(id))
+}
+
+// ReportUserProfile stores the directory snapshot an instance reported for an
+// employee at login.
+func (s *Service) ReportUserProfile(identity string, p domain.ConfigCenterUserProfile) error {
+	identity = strings.TrimSpace(identity)
+	if identity == "" {
+		return errors.New("用户标识不能为空")
+	}
+	p.Identity = identity
+	p.Username = strings.TrimSpace(p.Username)
+	p.DisplayName = strings.TrimSpace(p.DisplayName)
+	p.Email = strings.TrimSpace(p.Email)
+	p.Department = strings.TrimSpace(p.Department)
+	p.EmployeeID = strings.TrimSpace(p.EmployeeID)
+	p.Title = strings.TrimSpace(p.Title)
+	p.Source = strings.TrimSpace(p.Source)
+	p.VerifiedAt = strings.TrimSpace(p.VerifiedAt)
+	return s.Store.UpsertConfigCenterUserProfile(p)
+}
+
+func (s *Service) UserProfile(identity string) (domain.ConfigCenterUserProfile, bool, error) {
+	return s.Store.LoadConfigCenterUserProfile(strings.TrimSpace(identity))
+}
+
+func (s *Service) UserProfiles() ([]domain.ConfigCenterUserProfile, error) {
+	return s.Store.ListConfigCenterUserProfiles()
+}
+
+func randomToken(n int) (string, error) {
+	buf := make([]byte, n)
+	if _, err := rand.Read(buf); err != nil {
+		return "", fmt.Errorf("生成实例令牌失败：%w", err)
+	}
+	return hex.EncodeToString(buf), nil
+}
+
+func hashToken(token string) string {
+	sum := sha256.Sum256([]byte(token))
+	return hex.EncodeToString(sum[:])
+}
+
+func tokenMatches(hash, token string) bool {
+	if strings.TrimSpace(token) == "" || hash == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(hash), []byte(hashToken(token))) == 1
 }

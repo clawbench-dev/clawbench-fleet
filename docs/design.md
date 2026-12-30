@@ -642,14 +642,15 @@ WantedBy=multi-user.target
 |---|---|---|
 | 登录 | 管理员登录 | 账号、密码、失败提示 |
 | 总览 | 一眼看全局 | 机器 CPU/内存/磁盘、状态计数、异常列表、最近操作 |
-| 租户列表 | 日常主页面 | 搜索、状态筛选、分页、批量选择、批量启停/重启、扫描并纳管已有实例 |
-| 租户详情 | 单个租户的全部操作 | 地址/端口/版本/状态、启动/停止/重启、重置密码、配额修改、日志、备份列表、操作记录 |
-| 新建租户 | 单个建号 | 登录名、显示名、备注、配额；成功后弹窗显示地址和初始密码 |
+| 实例管理（原租户列表） | 日常主页面 | 搜索、状态筛选、分页、批量选择、批量启停/重启、扫描并纳管已有实例 |
+| 实例详情（原租户详情） | 单个实例的全部操作 | 地址/端口/版本/状态、启动/停止/重启、重置密码、配额修改、日志、备份列表、操作记录 |
+| 新建实例（原新建租户） | 单个建号 | 登录名、显示名、备注、配额；成功后弹窗显示地址和初始密码 |
+| 企业配置中心 | 企业统一配置与接入情况 | 独立一级模块，左侧二级菜单分 4 页：配置发布（草稿、发布、版本历史与回滚、OIDC 参数表单）、用户（只读展示企业目录同步来的用户资料，维护按用户的专属配置）、接入实例（心跳报到的实例列表、在线状态、已同步配置版本）、设置（是否充当配置中心、对外地址、下发给纳管节点的地址） |
 | 批量导入 | CSV 导入 | 上传、预览（可导入/有问题）、开始导入、进度、下载成功/失败清单 |
 | 升级中心 | 版本管理 | 当前版本、从 npm 安装、离线上传、已安装版本、试点、批量升级、回滚、任务进度；另有「升级平台自身」区块 |
 | 回收站 | 误删恢复 | 已删除租户、占用大小、剩余天数、恢复、强制删除 |
 | 审计日志 | 追责 | 时间、操作人、动作、对象、结果、IP；按条件筛选 |
-| 设置 | 平台配置 | 左侧二级菜单分 5 组：资源与配额、备份与保留、自动升级、对外访问、企业配置中心（前 4 组走 `PATCH /api/settings` 只提交本组字段，企业配置中心走 `PATCH /api/settings` 保存节点同步地址，并在页面里通过 `/api/config-center/admin/*` 编辑/发布企业配置内容、管理用户级配置）、节点接入（开关类，点完立即生效，没有保存按钮）；有未保存改动的组在菜单上挂圆点，刷新/关页会提示。平台信息搬到升级中心，改管理员密码搬到侧边栏账号区 |
+| 设置 | 平台配置 | 左侧二级菜单分 4 组：资源与配额、备份与保留、自动升级、对外访问，每组走 `PATCH /api/settings` 只提交本组字段；有未保存改动的组在菜单上挂圆点，刷新/关页会提示。企业配置中心已独立为一级模块，不再放在设置里；平台信息搬到升级中心，改管理员密码搬到侧边栏账号区 |
 
 界面风格：
 
@@ -756,7 +757,7 @@ WantedBy=multi-user.target
 | GET | `/api/audit` | 审计列表，支持筛选和分页 |
 | GET | `/api/settings` | 平台设置 |
 | PATCH | `/api/settings` | 修改设置 |
-| PUT | `/api/settings/tenant-config` | 保存统一下发到各实例的配置片段 |
+| PUT | `/api/settings/tenant-config` | 已下线，返回 410 并提示迁移到企业配置中心 |
 | POST | `/api/settings/apply-config` | 把租户本机字段重新下发到所有实例，返回后台任务 |
 | GET | `/api/config-center/bootstrap` | 公开（内网信任）：返回最新发布的配置及托管市场源，含 OIDC/LDAP 等敏感参数，不鉴权 |
 | GET | `/api/config-center/users/{identity}/config` | 公开（内网信任）：按用户身份返回专属配置，无专属配置时返回空对象 |
@@ -767,6 +768,13 @@ WantedBy=multi-user.target
 | GET/PUT/DELETE | `/api/config-center/admin/users/{identity}` | 管理端：查看/保存/删除用户级配置 |
 | GET | `/api/config-center/admin/users` | 管理端：用户级配置列表 |
 | GET | `/api/config-center/admin/meta` | 管理端：配置中心开关、对外地址与当前版本 |
+| POST | `/api/config-center/instances/register` | 公开：实例首次接入注册，返回实例令牌；实例标识已存在返回 409 |
+| POST | `/api/config-center/instances/heartbeat` | 实例令牌鉴权：更新最后心跳时间、程序版本、已同步配置版本和扩展信息 |
+| GET | `/api/config-center/admin/instances` | 管理端：已登记实例列表及在线状态（最后心跳 90 秒内为在线） |
+| DELETE | `/api/config-center/admin/instances/{instance_id}` | 管理端：删除实例登记，实例下次心跳会重新注册 |
+| POST | `/api/config-center/users/{identity}/profile` | 实例令牌鉴权：登录时上报企业目录返回的用户资料快照 |
+| GET | `/api/config-center/users/{identity}/profile` | 公开（内网信任）：按身份读取用户资料，没有记录返回 404 |
+| GET | `/api/config-center/admin/profiles` | 管理端：用户资料列表（只读） |
 | POST | `/api/settings/apply-quota` | 把当前默认资源上限下发到所有实例，返回后台任务 |
 | GET | `/api/settings/cert` | 实例 HTTPS 证书状态（是否存在、覆盖哪些地址、到期时间） |
 | POST | `/api/settings/cert/regenerate` | 重新生成自签证书，失败时保留旧证书 |

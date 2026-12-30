@@ -11,10 +11,10 @@ import {
   Package,
   ScrollText,
   Server,
+  ServerCog,
   Settings,
   Trash2,
   Upload,
-  Users,
 } from 'lucide-vue-next'
 import { api, errorMessage } from '../api'
 import Modal from './Modal.vue'
@@ -61,9 +61,10 @@ async function changePassword() {
 
 const nav = [
   { to: '/', label: '总览', icon: LayoutDashboard },
-  { to: '/tenants', label: '租户', icon: Users },
+  { to: '/tenants', label: '实例管理', icon: Server },
   { to: '/import', label: '批量导入', icon: Upload },
   { to: '/market', label: '资源中心', icon: Package },
+  { to: '/config-center', label: '企业配置中心', icon: ServerCog },
   { to: '/upgrades', label: '升级中心', icon: ArrowUpCircle },
   { to: '/trash', label: '回收站', icon: Trash2 },
   { to: '/audit', label: '审计日志', icon: ScrollText },

@@ -130,6 +130,13 @@ func (s *Server) routes() {
 	// trust model as the market endpoints) and admin management endpoints.
 	s.mux.HandleFunc("GET /api/config-center/bootstrap", s.handleConfigCenterBootstrap)
 	s.mux.HandleFunc("GET /api/config-center/users/{identity}/config", s.handleConfigCenterUserConfig)
+	s.mux.HandleFunc("GET /api/config-center/users/{identity}/profile", s.handleConfigCenterGetProfile)
+	s.mux.HandleFunc("POST /api/config-center/users/{identity}/profile", s.handleConfigCenterReportProfile)
+	s.mux.HandleFunc("POST /api/config-center/instances/register", s.handleConfigCenterRegister)
+	s.mux.HandleFunc("POST /api/config-center/instances/heartbeat", s.handleConfigCenterHeartbeat)
+	s.mux.HandleFunc("GET /api/config-center/admin/profiles", s.protected(s.handleConfigCenterProfiles))
+	s.mux.HandleFunc("GET /api/config-center/admin/instances", s.protected(s.handleConfigCenterInstances))
+	s.mux.HandleFunc("DELETE /api/config-center/admin/instances/{instance_id}", s.protected(s.handleConfigCenterDeleteInstance))
 	s.mux.HandleFunc("GET /api/config-center/admin/meta", s.protected(s.handleConfigCenterMeta))
 	s.mux.HandleFunc("GET /api/config-center/admin/draft", s.protected(s.handleConfigCenterDraft))
 	s.mux.HandleFunc("PUT /api/config-center/admin/draft", s.protected(s.handleConfigCenterSaveDraft))
@@ -409,6 +416,12 @@ func writeServiceErr(w http.ResponseWriter, err error) {
 		writeErr(w, http.StatusNotFound, "not_found", err.Error())
 	case errors.Is(err, fleet.ErrAccountNeedsConfirm):
 		writeErr(w, http.StatusConflict, "account_exists", err.Error())
+	case errors.Is(err, configcenter.ErrInstanceExists):
+		writeErr(w, http.StatusConflict, "instance_exists", err.Error())
+	case errors.Is(err, configcenter.ErrInstanceNotFound):
+		writeErr(w, http.StatusNotFound, "instance_not_found", err.Error())
+	case errors.Is(err, configcenter.ErrInstanceUnauthorized):
+		writeErr(w, http.StatusUnauthorized, "instance_unauthorized", err.Error())
 	default:
 		writeErr(w, http.StatusBadRequest, "operation_failed", err.Error())
 	}

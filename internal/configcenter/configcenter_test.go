@@ -1,10 +1,12 @@
 package configcenter
 
 import (
+	"errors"
 	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"clawbench-fleet/internal/domain"
 	"clawbench-fleet/internal/store"
@@ -316,5 +318,94 @@ func TestMigrateLegacyTenantConfig(t *testing.T) {
 	}
 	if err := svc.SaveDraft(map[string]any{"port": 1}); err == nil || !strings.Contains(err.Error(), "port") {
 		t.Fatalf("draft save should reject protected key, got %v", err)
+	}
+}
+
+func TestInstanceRegisterHeartbeatAndOnline(t *testing.T) {
+	st := newStore(t)
+	svc := New(st)
+	token, err := svc.RegisterInstance(domain.ConfigCenterInstance{
+		InstanceID: "inst-1", Name: "node-a", Hostname: "host-a", Version: "1.0.0", AppliedConfigVersion: 3,
+	})
+	if err != nil || token == "" {
+		t.Fatalf("register: token=%q err=%v", token, err)
+	}
+	if _, err := svc.RegisterInstance(domain.ConfigCenterInstance{InstanceID: "inst-1"}); !errors.Is(err, ErrInstanceExists) {
+		t.Fatalf("duplicate register err = %v", err)
+	}
+	if err := svc.Heartbeat(domain.ConfigCenterInstance{InstanceID: "inst-1"}, "wrong"); !errors.Is(err, ErrInstanceUnauthorized) {
+		t.Fatalf("wrong token err = %v", err)
+	}
+	if err := svc.Heartbeat(domain.ConfigCenterInstance{InstanceID: "missing"}, token); !errors.Is(err, ErrInstanceNotFound) {
+		t.Fatalf("missing instance err = %v", err)
+	}
+	if err := svc.Heartbeat(domain.ConfigCenterInstance{
+		InstanceID: "inst-1", Version: "1.1.0", AppliedConfigVersion: 4, Meta: map[string]any{"plugins": 2},
+	}, token); err != nil {
+		t.Fatal(err)
+	}
+	list, err := svc.ListInstances()
+	if err != nil || len(list) != 1 {
+		t.Fatalf("list = %+v, %v", list, err)
+	}
+	got := list[0]
+	if !got.Online || got.Version != "1.1.0" || got.AppliedConfigVersion != 4 || got.Name != "node-a" {
+		t.Fatalf("instance = %+v", got)
+	}
+	if got.Meta["plugins"].(float64) != 2 {
+		t.Fatalf("meta = %+v", got.Meta)
+	}
+	// An instance whose last heartbeat is older than the window shows offline.
+	old := time.Now().Add(-2 * InstanceHeartbeatWindow).Format(time.RFC3339)
+	if err := st.CreateConfigCenterInstance(domain.ConfigCenterInstance{InstanceID: "inst-old", LastSeenAt: old}, hashToken("x")); err != nil {
+		t.Fatal(err)
+	}
+	list, err = svc.ListInstances()
+	if err != nil || len(list) != 2 {
+		t.Fatalf("list after old = %+v, %v", list, err)
+	}
+	for _, inst := range list {
+		if inst.InstanceID == "inst-old" && inst.Online {
+			t.Fatalf("old instance should be offline: %+v", inst)
+		}
+	}
+	if err := svc.DeleteInstance("inst-1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := svc.Heartbeat(domain.ConfigCenterInstance{InstanceID: "inst-1"}, token); !errors.Is(err, ErrInstanceNotFound) {
+		t.Fatalf("heartbeat after delete err = %v", err)
+	}
+}
+
+func TestUserProfileReportAndRead(t *testing.T) {
+	st := newStore(t)
+	svc := New(st)
+	if err := svc.ReportUserProfile("alice", domain.ConfigCenterUserProfile{
+		Username: "alice", DisplayName: "Alice Zhang", Email: "alice@example.com",
+		Department: "研发部", EmployeeID: "10086", Title: "工程师", Source: "oidc", VerifiedAt: "2026-12-30T10:00:00Z",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	p, ok, err := svc.UserProfile("alice")
+	if err != nil || !ok {
+		t.Fatalf("profile = %+v ok=%v err=%v", p, ok, err)
+	}
+	if p.Identity != "alice" || p.DisplayName != "Alice Zhang" || p.Department != "研发部" || p.UpdatedAt == "" {
+		t.Fatalf("profile = %+v", p)
+	}
+	// A later login updates the same row.
+	if err := svc.ReportUserProfile("alice", domain.ConfigCenterUserProfile{Username: "alice", DisplayName: "Alice Zhang", Department: "产品部"}); err != nil {
+		t.Fatal(err)
+	}
+	p, _, _ = svc.UserProfile("alice")
+	if p.Department != "产品部" {
+		t.Fatalf("profile not updated: %+v", p)
+	}
+	list, err := svc.UserProfiles()
+	if err != nil || len(list) != 1 {
+		t.Fatalf("profiles = %+v, %v", list, err)
+	}
+	if _, ok, _ := svc.UserProfile("nobody"); ok {
+		t.Fatal("unknown identity should not exist")
 	}
 }

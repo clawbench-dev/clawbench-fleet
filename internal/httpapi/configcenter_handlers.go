@@ -207,3 +207,149 @@ func cloneConfigMap(in map[string]any) map[string]any {
 	}
 	return out
 }
+
+func bearerToken(r *http.Request) string {
+	h := strings.TrimSpace(r.Header.Get("Authorization"))
+	if len(h) > 7 && strings.EqualFold(h[:7], "Bearer ") {
+		return strings.TrimSpace(h[7:])
+	}
+	return ""
+}
+
+func (s *Server) handleConfigCenterRegister(w http.ResponseWriter, r *http.Request) {
+	if !s.svc.Settings().HostConfigCenter {
+		writeErr(w, http.StatusNotFound, "not_hosting", "本机未开启企业配置中心")
+		return
+	}
+	var body struct {
+		InstanceID           string         `json:"instance_id"`
+		Name                 string         `json:"name"`
+		Hostname             string         `json:"hostname"`
+		Version              string         `json:"version"`
+		AppliedConfigVersion int            `json:"applied_config_version"`
+		Meta                 map[string]any `json:"meta"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	token, err := s.cc.RegisterInstance(domain.ConfigCenterInstance{
+		InstanceID:           body.InstanceID,
+		Name:                 body.Name,
+		Hostname:             body.Hostname,
+		Version:              body.Version,
+		AppliedConfigVersion: body.AppliedConfigVersion,
+		Meta:                 body.Meta,
+	})
+	if err != nil {
+		if errors.Is(err, configcenter.ErrInstanceExists) {
+			writeErr(w, http.StatusConflict, "instance_exists", err.Error())
+			return
+		}
+		writeServiceErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusCreated, map[string]any{"instance_id": strings.TrimSpace(body.InstanceID), "token": token})
+}
+
+func (s *Server) handleConfigCenterHeartbeat(w http.ResponseWriter, r *http.Request) {
+	if !s.svc.Settings().HostConfigCenter {
+		writeErr(w, http.StatusNotFound, "not_hosting", "本机未开启企业配置中心")
+		return
+	}
+	var body struct {
+		InstanceID           string         `json:"instance_id"`
+		Name                 string         `json:"name"`
+		Hostname             string         `json:"hostname"`
+		Version              string         `json:"version"`
+		AppliedConfigVersion int            `json:"applied_config_version"`
+		Meta                 map[string]any `json:"meta"`
+	}
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	err := s.cc.Heartbeat(domain.ConfigCenterInstance{
+		InstanceID:           body.InstanceID,
+		Name:                 body.Name,
+		Hostname:             body.Hostname,
+		Version:              body.Version,
+		AppliedConfigVersion: body.AppliedConfigVersion,
+		Meta:                 body.Meta,
+	}, bearerToken(r))
+	if err != nil {
+		writeServiceErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleConfigCenterReportProfile(w http.ResponseWriter, r *http.Request) {
+	if !s.svc.Settings().HostConfigCenter {
+		writeErr(w, http.StatusNotFound, "not_hosting", "本机未开启企业配置中心")
+		return
+	}
+	instanceID := strings.TrimSpace(r.Header.Get("X-Instance-Id"))
+	if err := s.cc.AuthenticateInstance(instanceID, bearerToken(r)); err != nil {
+		writeServiceErr(w, err)
+		return
+	}
+	var body domain.ConfigCenterUserProfile
+	if !decodeJSON(w, r, &body) {
+		return
+	}
+	identity := strings.TrimSpace(r.PathValue("identity"))
+	if err := s.cc.ReportUserProfile(identity, body); err != nil {
+		writeServiceErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}
+
+func (s *Server) handleConfigCenterGetProfile(w http.ResponseWriter, r *http.Request) {
+	if !s.svc.Settings().HostConfigCenter {
+		writeErr(w, http.StatusNotFound, "not_hosting", "本机未开启企业配置中心")
+		return
+	}
+	identity := strings.TrimSpace(r.PathValue("identity"))
+	p, ok, err := s.cc.UserProfile(identity)
+	if err != nil {
+		writeServiceErr(w, err)
+		return
+	}
+	if !ok {
+		writeErr(w, http.StatusNotFound, "not_found", "还没有这个用户的资料")
+		return
+	}
+	writeJSON(w, http.StatusOK, p)
+}
+
+func (s *Server) handleConfigCenterProfiles(w http.ResponseWriter, r *http.Request) {
+	list, err := s.cc.UserProfiles()
+	if err != nil {
+		writeServiceErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"profiles": list})
+}
+
+func (s *Server) handleConfigCenterInstances(w http.ResponseWriter, r *http.Request) {
+	list, err := s.cc.ListInstances()
+	if err != nil {
+		writeServiceErr(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"instances":              list,
+		"heartbeat_interval_sec": 30,
+		"online_window_sec":      int(configcenter.InstanceHeartbeatWindow.Seconds()),
+	})
+}
+
+func (s *Server) handleConfigCenterDeleteInstance(w http.ResponseWriter, r *http.Request) {
+	id := strings.TrimSpace(r.PathValue("instance_id"))
+	if err := s.cc.DeleteInstance(id); err != nil {
+		writeServiceErr(w, err)
+		return
+	}
+	s.svc.Audit(auditCtx(r), "configcenter.instance_delete", nil, map[string]any{"instance_id": id}, nil)
+	writeJSON(w, http.StatusOK, map[string]any{"ok": true})
+}

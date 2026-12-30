@@ -3,7 +3,9 @@
 package httpapi_test
 
 import (
+	"bytes"
 	"encoding/json"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -121,5 +123,121 @@ func TestConfigCenterPublishAndBootstrap(t *testing.T) {
 	}
 	if !strings.Contains(string(unit), "--config-center https://fleet.example.com:30000") {
 		t.Fatalf("unit missing config center arg:\n%s", unit)
+	}
+}
+
+func TestConfigCenterInstanceHeartbeatAndProfiles(t *testing.T) {
+	p := start(t)
+	p.login()
+	settings := p.core.Svc.Settings()
+	settings.HostConfigCenter = true
+	settings.ConfigCenterPublicURL = "https://fleet.example.com:30000"
+	p.expect(http.MethodPatch, "/api/settings", settings, http.StatusOK, nil)
+
+	plain := &http.Client{Timeout: 10 * time.Second}
+	call := func(method, path string, body any, headers map[string]string) (int, []byte) {
+		t.Helper()
+		var reader io.Reader
+		if body != nil {
+			data, err := json.Marshal(body)
+			if err != nil {
+				t.Fatal(err)
+			}
+			reader = bytes.NewReader(data)
+		}
+		req, err := http.NewRequest(method, p.srv.URL+path, reader)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if body != nil {
+			req.Header.Set("Content-Type", "application/json")
+		}
+		for k, v := range headers {
+			req.Header.Set(k, v)
+		}
+		resp, err := plain.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = resp.Body.Close() }()
+		data, _ := io.ReadAll(resp.Body)
+		return resp.StatusCode, data
+	}
+
+	// Register from an unauthenticated instance.
+	status, data := call(http.MethodPost, "/api/config-center/instances/register", map[string]any{
+		"instance_id": "inst-e2e", "name": "node-a", "hostname": "host-a", "version": "1.2.3", "applied_config_version": 1,
+	}, nil)
+	if status != http.StatusCreated {
+		t.Fatalf("register = %d: %s", status, data)
+	}
+	var reg struct {
+		InstanceID string `json:"instance_id"`
+		Token      string `json:"token"`
+	}
+	if err := json.Unmarshal(data, &reg); err != nil {
+		t.Fatal(err)
+	}
+	if reg.Token == "" || reg.InstanceID != "inst-e2e" {
+		t.Fatalf("register response = %+v", reg)
+	}
+	if status, _ := call(http.MethodPost, "/api/config-center/instances/register", map[string]any{"instance_id": "inst-e2e"}, nil); status != http.StatusConflict {
+		t.Fatalf("duplicate register = %d, want 409", status)
+	}
+
+	// Heartbeat needs the issued token.
+	hb := map[string]any{"instance_id": "inst-e2e", "version": "1.2.4", "applied_config_version": 2}
+	if status, _ := call(http.MethodPost, "/api/config-center/instances/heartbeat", hb, map[string]string{"Authorization": "Bearer wrong"}); status != http.StatusUnauthorized {
+		t.Fatalf("heartbeat wrong token = %d, want 401", status)
+	}
+	if status, body := call(http.MethodPost, "/api/config-center/instances/heartbeat", hb, map[string]string{"Authorization": "Bearer " + reg.Token}); status != http.StatusOK {
+		t.Fatalf("heartbeat = %d: %s", status, body)
+	}
+
+	var list struct {
+		Instances []domain.ConfigCenterInstance `json:"instances"`
+	}
+	p.expect(http.MethodGet, "/api/config-center/admin/instances", nil, http.StatusOK, &list)
+	if len(list.Instances) != 1 || !list.Instances[0].Online || list.Instances[0].Version != "1.2.4" || list.Instances[0].AppliedConfigVersion != 2 {
+		t.Fatalf("instances = %+v", list.Instances)
+	}
+
+	// Profile report is authenticated by the instance token.
+	profile := map[string]any{
+		"username": "alice", "display_name": "Alice Zhang", "email": "alice@example.com",
+		"department": "研发部", "employee_id": "10086", "title": "工程师", "source": "oidc", "verified_at": "2026-12-30T10:00:00Z",
+	}
+	if status, _ := call(http.MethodPost, "/api/config-center/users/alice/profile", profile, map[string]string{"X-Instance-Id": "inst-e2e"}); status != http.StatusUnauthorized {
+		t.Fatalf("profile report without token = %d, want 401", status)
+	}
+	if status, body := call(http.MethodPost, "/api/config-center/users/alice/profile", profile, map[string]string{
+		"X-Instance-Id": "inst-e2e", "Authorization": "Bearer " + reg.Token,
+	}); status != http.StatusOK {
+		t.Fatalf("profile report = %d: %s", status, body)
+	}
+	// Public profile lookup by identity works without an admin session.
+	status, data = call(http.MethodGet, "/api/config-center/users/alice/profile", nil, nil)
+	if status != http.StatusOK {
+		t.Fatalf("get profile = %d: %s", status, data)
+	}
+	var got domain.ConfigCenterUserProfile
+	if err := json.Unmarshal(data, &got); err != nil {
+		t.Fatal(err)
+	}
+	if got.DisplayName != "Alice Zhang" || got.Department != "研发部" || got.Identity != "alice" {
+		t.Fatalf("profile = %+v", got)
+	}
+	var profiles struct {
+		Profiles []domain.ConfigCenterUserProfile `json:"profiles"`
+	}
+	p.expect(http.MethodGet, "/api/config-center/admin/profiles", nil, http.StatusOK, &profiles)
+	if len(profiles.Profiles) != 1 {
+		t.Fatalf("admin profiles = %+v", profiles.Profiles)
+	}
+
+	// Deleting the registration makes the next heartbeat fail with 404.
+	p.expect(http.MethodDelete, "/api/config-center/admin/instances/inst-e2e", nil, http.StatusOK, nil)
+	if status, _ := call(http.MethodPost, "/api/config-center/instances/heartbeat", hb, map[string]string{"Authorization": "Bearer " + reg.Token}); status != http.StatusNotFound {
+		t.Fatalf("heartbeat after delete = %d, want 404", status)
 	}
 }
